@@ -34,6 +34,14 @@ public sealed record ConformanceResult
     /// e.g. <c>anthropic/claude-opus-4-8</c>); emitted as <c>Provenance.ModelId</c>. Null for deterministic and meta verdicts.
     /// </summary>
     public string? ModelId { get; init; }
+
+    /// <summary>
+    /// For a verdict that went through the adversarial verify pass, that pass's answer; emitted as
+    /// <c>Provenance.VerifyVerdict</c>. tamp-findings reads it against <see cref="Verdict"/>: equal means the verify
+    /// pass confirmed the verdict, different means it disputed it, null means no verify pass ran. See
+    /// <see cref="LlmSemanticEvaluator"/> for the values it produces.
+    /// </summary>
+    public string? VerifyVerdict { get; init; }
 }
 
 /// <summary>

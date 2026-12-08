@@ -570,4 +570,65 @@ public sealed class ConformanceRunnerTests : IDisposable
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             => Task.FromResult(Send(request, cancellationToken));
     }
+
+    // ---- #36: Provenance.VerifyVerdict on the emitted event ----
+
+    /// <summary>Claims a violation, then answers the adversarial verify pass with the reply it was given.</summary>
+    private sealed class ClaimingModel : IChatCompletion
+    {
+        private readonly string _verifyReply;
+        public ClaimingModel(string verifyReply) => _verifyReply = verifyReply;
+        public string ModelId => "fake/verifier";
+        public string Complete(string system, string user) => system.Contains("adversarial")
+            ? _verifyReply
+            : """{"verdict":"fail","file":"src/Ui.cs","line":1,"codeEvidence":"class Ui {}","adrQuote":"native UI only"}""";
+    }
+
+    /// <summary>tamp-findings' reading of verifyVerdict (ConformanceIngestService.ParseVerify): equal → confirmed, different → disputed, absent → not run.</summary>
+    private static string FindingsReads(ConformanceEvaluatedPayload p)
+        => string.IsNullOrWhiteSpace(p.Provenance?.VerifyVerdict) ? "NotRun"
+         : string.Equals(p.Provenance.VerifyVerdict, p.Verdict, StringComparison.OrdinalIgnoreCase) ? "Confirmed" : "Disputed";
+
+    [Theory]
+    [InlineData("""{"confirmed":true,"reason":"yes"}""", "fail", "fail", "Confirmed")]
+    [InlineData("""{"confirmed":false,"reason":"no"}""", "unknown", "not-confirmed", "Disputed")]
+    [InlineData("garbage", "unknown", "unparseable", "Disputed")]
+    public void Emitted_Verify_Event_Carries_The_Verify_Verdict(string verifyReply, string verdict, string verifyVerdict, string findingsReads)
+    {
+        Write("src/Ui.cs", "class Ui {}");
+        var evaluator = new LlmSemanticEvaluator(new ClaimingModel(verifyReply));
+
+        var e = Assert.Single(EmittedConformance(() => ConformanceRunner.CheckFetched(new[] { SemanticRule() }, _options, evaluator)));
+
+        Assert.Equal(ConformanceMethod.Verify, e.Method);
+        Assert.Equal(verdict, e.Verdict);
+        Assert.Equal(verifyVerdict, e.Provenance!.VerifyVerdict);
+        Assert.Equal("fake/verifier", e.Provenance.ModelId);
+        Assert.Equal(findingsReads, FindingsReads(e));
+    }
+
+    [Fact]
+    public void Non_Verify_Verdicts_Are_Emitted_Without_A_Verify_Verdict()
+    {
+        Write("src/Ui.cs", "class Ui {}");
+        Write("src/App.csproj", "<Project><PackageReference Version=\"1.0.0\" /></Project>");
+        var evaluator = new LlmSemanticEvaluator(new StaticModel("""{"verdict":"pass"}"""));
+
+        var events = EmittedConformance(() =>
+            ConformanceRunner.CheckFetched(new[] { SemanticRule(), DeterministicRule() }, _options, evaluator));
+
+        Assert.Equal(2, events.Count);
+        Assert.All(events, e => Assert.Null(e.Provenance!.VerifyVerdict));
+        Assert.All(events, e => Assert.Equal("NotRun", FindingsReads(e)));
+    }
+
+    [Fact]
+    public void Provenance_Carries_A_Verify_Verdict_Only_For_The_Verify_Method()
+    {
+        ConformanceResult R(string method) => new() { AdrRef = "0001", RuleId = "r", Verdict = ConformanceVerdict.Fail, Method = method, VerifyVerdict = "fail" };
+
+        Assert.Equal("fail", ConformanceRunner.ProvenanceFor(R(ConformanceMethod.Verify), null, _options).VerifyVerdict);
+        Assert.Null(ConformanceRunner.ProvenanceFor(R(ConformanceMethod.Semantic), null, _options).VerifyVerdict);
+        Assert.Null(ConformanceRunner.ProvenanceFor(R(ConformanceMethod.Deterministic), null, _options).VerifyVerdict);
+    }
 }

@@ -110,4 +110,42 @@ public sealed class LlmSemanticEvaluatorTests : IDisposable
         Assert.Equal("fake/model", Eval(new FakeModel("""{"verdict":"fail","codeEvidence":null,"adrQuote":null}""")).ModelId);   // verify-method unknown too
         Assert.Equal("fake/model", new LlmSemanticEvaluator(new FakeModel("{}")).Evaluate(Set, Set.Rules[0], Array.Empty<AbsolutePath>()).ModelId);
     }
+
+    // ---- #36: the verify pass's answer is recorded ----
+
+    private const string ClaimedFail = """{"verdict":"fail","file":"Ui.cs","line":1,"codeEvidence":"a WebView-based UI","adrQuote":"the UI is native, not a web app"}""";
+
+    [Fact]
+    public void Confirmed_Violation_Records_A_Verify_Verdict_Equal_To_The_Verdict()
+    {
+        var r = Eval(new FakeModel(ClaimedFail, """{"confirmed":true,"reason":"yes"}"""));
+        Assert.Equal(ConformanceVerdict.Fail, r.Verdict);
+        Assert.Equal(ConformanceVerdict.Fail, r.VerifyVerdict);
+    }
+
+    [Fact]
+    public void Unconfirmed_Violation_Records_A_Verify_Verdict_That_Differs_From_Unknown()
+    {
+        var r = Eval(new FakeModel(ClaimedFail, """{"confirmed":false,"reason":"comment only"}"""));
+        Assert.Equal(ConformanceVerdict.Unknown, r.Verdict);
+        Assert.Equal(LlmSemanticEvaluator.VerifyNotConfirmed, r.VerifyVerdict);
+        Assert.NotEqual(r.Verdict, r.VerifyVerdict, StringComparer.OrdinalIgnoreCase);   // findings: disputed
+    }
+
+    [Fact]
+    public void Unparseable_Verify_Records_A_Verify_Verdict_That_Differs_From_Unknown()
+    {
+        var r = Eval(new FakeModel(ClaimedFail, "not json at all"));
+        Assert.Equal(ConformanceVerdict.Unknown, r.Verdict);
+        Assert.Equal(LlmSemanticEvaluator.VerifyUnparseable, r.VerifyVerdict);
+        Assert.Contains("unparseable", r.CodeEvidence);
+    }
+
+    [Fact]
+    public void No_Verify_Pass_Means_No_Verify_Verdict()
+    {
+        Assert.Null(Eval(new FakeModel("""{"verdict":"pass"}""")).VerifyVerdict);                               // no claim to verify
+        Assert.Null(Eval(new FakeModel("""{"verdict":"fail","codeEvidence":null,"adrQuote":null}""")).VerifyVerdict); // nothing quotable to verify
+        Assert.Null(Eval(new FakeModel(ClaimedFail), verify: false).VerifyVerdict);                             // verify switched off
+    }
 }

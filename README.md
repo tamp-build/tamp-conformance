@@ -45,7 +45,10 @@ A semantic (model-produced) verdict is non-deterministic, so it is **frozen** in
 snapshot with its `commitSha` + `rulesSha` + `modelId` (a `Provenance` record on the event) rather than
 recomputed — the "snapshot the verdict" posture from core ADR 0023 / tamp-findings ADR 0001. The `modelId` is
 the evaluator's `IChatCompletion.ModelId` (e.g. `anthropic/claude-opus-4-8`), also on `ConformanceResult.ModelId`;
-deterministic and meta verdicts leave it null.
+deterministic and meta verdicts leave it null. A verdict that went through the adversarial verify pass also carries
+that pass's answer as `verifyVerdict`. `fail` means it confirmed the violation, and tamp-findings records the finding
+as confirmed. `not-confirmed` or `unparseable` means it did not, and the verdict is `unknown`; findings records that
+as disputed.
 
 ## Model support (BYOK)
 

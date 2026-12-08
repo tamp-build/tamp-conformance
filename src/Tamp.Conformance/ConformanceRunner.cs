@@ -245,6 +245,9 @@ public static class ConformanceRunner
     /// <summary>
     /// The provenance a verdict is emitted with. <see cref="Provenance.ModelId"/> is set only for a model-produced
     /// (<c>semantic</c>/<c>verify</c>) verdict, so a deterministic or meta verdict never claims a model.
+    /// <see cref="Provenance.VerifyVerdict"/> is set only for a <c>verify</c> verdict, from
+    /// <see cref="ConformanceResult.VerifyVerdict"/>; tamp-findings reads it as confirmed when it equals the verdict and
+    /// disputed when it differs (see <see cref="LlmSemanticEvaluator.VerifyNotConfirmed"/>).
     /// </summary>
     internal static Provenance ProvenanceFor(ConformanceResult r, AdrRuleSet? set, ConformanceOptions options) => new()
     {
@@ -252,5 +255,6 @@ public static class ConformanceRunner
         RulesSha = set?.SourceSha,
         Method = r.Method,
         ModelId = r.Method is ConformanceMethod.Semantic or ConformanceMethod.Verify ? r.ModelId : null,
+        VerifyVerdict = r.Method == ConformanceMethod.Verify ? r.VerifyVerdict : null,
     };
 }
