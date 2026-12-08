@@ -6,6 +6,8 @@ The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-08 - the gate fails closed when it can't see its rules; keys and tokens are Secret
+
 ### Fixed
 
 - **The conformance gate no longer passes when it has no rules to check** ([#30](https://github.com/tamp-build/tamp-conformance/issues/30)). `ConformanceRunner.CheckFetched` computed `Passed` as `All` over its results, and a fetch that came back empty produced none, so a tamp-findings 404 (wrong endpoint, a token scoped to another project, a ruleset never pushed) passed the build even with `Enforcing` on. `Check` did the same for a repo with no ADRs. A run that produces no verdicts now records one `unknown` with ADR ref `*` and rule id `rules-missing` (`ConformanceRunner.RunLevelAdrRef` / `RulesMissingRuleId`) naming the endpoint and HTTP status. It blocks when enforcing and is reported, without blocking, when advisory. `FetchActive` still returns an empty list on 404; the new `IAdrRulesStore.FetchRuleset` returns an `AdrRulesetFetch` that also carries the URL and status, the new `CheckFetched(AdrRulesetFetch, …)` overload puts them in the verdict, and `CheckAdrConformance` uses both and repeats the reason in its exception.
