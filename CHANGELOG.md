@@ -26,6 +26,11 @@ The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/
 
   The obsolete members will be removed in a future minor version.
 
+- **Every other findings client takes the ingest token as a `Secret` too** ([#35](https://github.com/tamp-build/tamp-conformance/issues/35)). All findings clients now set their `Authorization` header in one place, the only place the token is revealed.
+  - `FindingsDiagnosticsClient.PostNdjson`, `FindingsEvidenceClient.PostNdjson` / `PostEventsFile`, `FindingsZtProfileClient.Get`, `FindingsComplianceProfileClient.Get` and `ControlProfileSource.FromFindings` gain `Secret` overloads. Their `string` overloads, and `FindingsAdrRulesClient`'s `PushGeneration(string, string, …)` / `FetchActive`, are now `[Obsolete]`.
+  - `IDiagnosticsIngestClient`, `IEvidenceIngestClient`, `IZtProfileClient` and `IComplianceProfileClient` gain `Secret` members with default implementations that hand the token to the string member, so custom clients keep compiling.
+  - `ControlProfileSource.FromConfig` keeps its string token: it takes env-style configuration, and an overload taking `Secret?` would make a `null` argument ambiguous.
+
 ## [0.5.0] - 2026-11-20 - .NET 11 in, .NET 8 and .NET 9 out
 
 ### Changed

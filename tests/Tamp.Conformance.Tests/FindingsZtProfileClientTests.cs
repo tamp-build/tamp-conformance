@@ -42,7 +42,7 @@ public sealed class FindingsZtProfileClientTests
     {
         var handler = new CapturingHandler(Body);
         using var http = new HttpClient(handler);
-        var profile = new FindingsZtProfileClient(http).Get("https://findings.example/", "prj_abc");
+        var profile = new FindingsZtProfileClient(http).Get("https://findings.example/", TestSecrets.Key("prj_abc"));
 
         Assert.NotNull(profile);
         Assert.Equal("https://findings.example/projects/self/zt-profile", handler.Url);
@@ -67,7 +67,7 @@ public sealed class FindingsZtProfileClientTests
     {
         var handler = new CapturingHandler("""{"error":"not zt-scored"}""", HttpStatusCode.NotFound);
         using var http = new HttpClient(handler);
-        Assert.Null(new FindingsZtProfileClient(http).Get("https://f", "prj_x"));
+        Assert.Null(new FindingsZtProfileClient(http).Get("https://f", TestSecrets.Key("prj_x")));
     }
 
     [Fact]
@@ -75,6 +75,6 @@ public sealed class FindingsZtProfileClientTests
     {
         var handler = new CapturingHandler("""{"error":"bad token"}""", HttpStatusCode.Unauthorized);
         using var http = new HttpClient(handler);
-        Assert.Throws<HttpRequestException>(() => new FindingsZtProfileClient(http).Get("https://f", "nope"));
+        Assert.Throws<HttpRequestException>(() => new FindingsZtProfileClient(http).Get("https://f", TestSecrets.Key("nope")));
     }
 }

@@ -46,7 +46,7 @@ public sealed class FindingsAdrRulesClientTests
         using var http = new HttpClient(handler);
         var client = new FindingsAdrRulesClient(http);
 
-        var result = client.PushGeneration("https://findings.example/", "prj_abc", "anthropic/claude-opus-4-8", new[] { DetRule() });
+        var result = client.PushGeneration("https://findings.example/", TestSecrets.Key("prj_abc"), "anthropic/claude-opus-4-8", new[] { DetRule() });
 
         Assert.Equal(HttpMethod.Post, handler.Method);
         Assert.Equal("https://findings.example/projects/self/adr-rules", handler.Url);
@@ -70,7 +70,7 @@ public sealed class FindingsAdrRulesClientTests
              "superseded":[{"poamId":"POAM-42","mandateId":"mfa","reason":"rule demo-mandate-mfa forced to Draft (content changed)","priorStatus":"Open","dueDate":"2027-03-28"}]}
             """);
         using var http = new HttpClient(handler);
-        var result = new FindingsAdrRulesClient(http).PushGeneration("https://f", "prj_x", "m", new[] { DetRule() });
+        var result = new FindingsAdrRulesClient(http).PushGeneration("https://f", TestSecrets.Key("prj_x"), "m", new[] { DetRule() });
 
         var s = Assert.Single(result.Superseded!);
         Assert.Equal("POAM-42", s.PoamId);
@@ -98,7 +98,7 @@ public sealed class FindingsAdrRulesClientTests
         var handler = new CapturingHandler(body);
         using var http = new HttpClient(handler);
 
-        var rules = new FindingsAdrRulesClient(http).FetchActive("https://findings.example/", "prj_abc");
+        var rules = new FindingsAdrRulesClient(http).FetchRuleset("https://findings.example/", TestSecrets.Key("prj_abc")).Rules;
 
         Assert.Equal(HttpMethod.Get, handler.Method);
         Assert.Equal("https://findings.example/projects/self/adr-ruleset", handler.Url);
@@ -118,7 +118,7 @@ public sealed class FindingsAdrRulesClientTests
     {
         var handler = new CapturingHandler("""{"error":"no ruleset"}""", HttpStatusCode.NotFound);
         using var http = new HttpClient(handler);
-        Assert.Empty(new FindingsAdrRulesClient(http).FetchActive("https://f", "prj_x"));
+        Assert.Empty(new FindingsAdrRulesClient(http).FetchRuleset("https://f", TestSecrets.Key("prj_x")).Rules);
     }
 
     [Fact]

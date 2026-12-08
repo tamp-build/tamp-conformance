@@ -67,7 +67,7 @@ public sealed class ControlProfileSourceTests
             Controls = new[] { new ControlInfo { Id = "A.8.9", Title = "Configuration management", Family = "A.8" } },
         });
 
-        var resolved = ControlProfileSource.FromFindings("https://findings.example/", "ingest-tok", client).Resolve();
+        var resolved = ControlProfileSource.FromFindings("https://findings.example/", TestSecrets.Key("ingest-tok"), client).Resolve();
 
         Assert.Equal("ISO 27001", resolved.Framework);
         Assert.Equal("iso-27001", resolved.FrameworkId);
@@ -132,7 +132,7 @@ public sealed class ControlProfileSourceTests
         using var http = new HttpClient(handler);
         var client = new FindingsComplianceProfileClient(http);
 
-        var profile = client.Get("https://findings.example/", "tok123");
+        var profile = client.Get("https://findings.example/", TestSecrets.Key("tok123"));
 
         Assert.Equal("https://findings.example/projects/self/compliance-profile", handler.Url);
         Assert.Equal("Bearer tok123", handler.Authorization);
@@ -146,7 +146,7 @@ public sealed class ControlProfileSourceTests
         var handler = new CapturingHandler("""{"error":"forbidden"}""", HttpStatusCode.Forbidden);
         using var http = new HttpClient(handler);
         var client = new FindingsComplianceProfileClient(http);
-        var ex = Assert.Throws<HttpRequestException>(() => client.Get("https://f", "bad"));
+        var ex = Assert.Throws<HttpRequestException>(() => client.Get("https://f", TestSecrets.Key("bad")));
         Assert.Contains("403", ex.Message);
     }
 

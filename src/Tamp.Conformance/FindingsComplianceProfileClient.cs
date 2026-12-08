@@ -1,5 +1,4 @@
 using System.Net.Http;
-using System.Net.Http.Headers;
 using System.Text.Json;
 
 namespace Tamp.Conformance;
@@ -17,12 +16,16 @@ public sealed class FindingsComplianceProfileClient : IComplianceProfileClient, 
 
     public FindingsComplianceProfileClient(HttpClient? http = null) => _http = http ?? new HttpClient();
 
-    public ComplianceProfile Get(string endpoint, string ingestToken)
+    /// <summary>Fetch with a plain-string token. Superseded by the <see cref="Secret"/> overload.</summary>
+    [Obsolete("Pass the ingest token as a Tamp.Secret (core ADR 0005) so it stays redacted. This string overload will be removed in a future minor version.")]
+    public ComplianceProfile Get(string endpoint, string ingestToken) => Get(endpoint, FindingsAuth.Wrap(ingestToken));
+
+    /// <inheritdoc cref="IComplianceProfileClient.Get(string, Secret)"/>
+    public ComplianceProfile Get(string endpoint, Secret ingestToken)
     {
         var url = endpoint.TrimEnd('/') + Path;
         using var req = new HttpRequestMessage(HttpMethod.Get, url);
-        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ingestToken);
-        req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        FindingsAuth.Authorize(req, ingestToken);
 
         using var resp = _http.Send(req);
         var payload = new StreamReader(resp.Content.ReadAsStream()).ReadToEnd();

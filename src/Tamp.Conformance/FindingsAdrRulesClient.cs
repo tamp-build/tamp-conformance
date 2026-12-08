@@ -1,6 +1,5 @@
 using System.Net;
 using System.Net.Http;
-using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -28,13 +27,8 @@ public interface IAdrRulesStore
     /// keep working; <see cref="FindingsAdrRulesClient"/> overrides it and reveals the token only into the request header.
     /// </summary>
     AdrRulesPushResult PushGeneration(string endpoint, Secret ingestToken, string extractionModelId, IReadOnlyList<AdrRuleWithRef> rules)
-    {
-        ArgumentNullException.ThrowIfNull(ingestToken);
         // Bridge for stores written against the string member; FindingsAdrRulesClient overrides this.
-#pragma warning disable TAMP004
-        return PushGeneration(endpoint, ingestToken.Reveal(), extractionModelId, rules);
-#pragma warning restore TAMP004
-    }
+        => PushGeneration(endpoint, FindingsAuth.RevealForLegacyImplementation(ingestToken), extractionModelId, rules);
 
     /// <summary>
     /// Fetch the active rule-set and report how the fetch went: the rules plus the URL fetched and the HTTP status,
@@ -44,13 +38,8 @@ public interface IAdrRulesStore
     /// <see cref="FetchActive(string, string)"/> and reports no status; <see cref="FindingsAdrRulesClient"/> overrides it.
     /// </summary>
     AdrRulesetFetch FetchRuleset(string endpoint, Secret ingestToken)
-    {
-        ArgumentNullException.ThrowIfNull(ingestToken);
         // Bridge for stores written against the string member; FindingsAdrRulesClient overrides this.
-#pragma warning disable TAMP004
-        return new AdrRulesetFetch { Rules = FetchActive(endpoint, ingestToken.Reveal()), Source = endpoint };
-#pragma warning restore TAMP004
-    }
+        => new() { Rules = FetchActive(endpoint, FindingsAuth.RevealForLegacyImplementation(ingestToken)), Source = endpoint };
 }
 
 /// <summary>
@@ -109,13 +98,14 @@ public sealed class FindingsAdrRulesClient : IAdrRulesStore, IDisposable
 {
     private const string PushPath = "/projects/self/adr-rules";
     private const string FetchPath = "/projects/self/adr-ruleset";
-    private const string TokenName = "FindingsIngestToken";
     private readonly HttpClient _http;
 
     public FindingsAdrRulesClient(HttpClient? http = null) => _http = http ?? new HttpClient();
 
+    /// <summary>Push with a plain-string token. Superseded by the <see cref="Secret"/> overload.</summary>
+    [Obsolete("Pass the ingest token as a Tamp.Secret (core ADR 0005) so it stays redacted. This string overload will be removed in a future minor version.")]
     public AdrRulesPushResult PushGeneration(string endpoint, string ingestToken, string extractionModelId, IReadOnlyList<AdrRuleWithRef> rules)
-        => PushGeneration(endpoint, new Secret(TokenName, ingestToken), extractionModelId, rules);
+        => PushGeneration(endpoint, FindingsAuth.Wrap(ingestToken), extractionModelId, rules);
 
     /// <inheritdoc cref="IAdrRulesStore.PushGeneration(string, Secret, string, IReadOnlyList{AdrRuleWithRef})"/>
     public AdrRulesPushResult PushGeneration(string endpoint, Secret ingestToken, string extractionModelId, IReadOnlyList<AdrRuleWithRef> rules)
@@ -135,9 +125,10 @@ public sealed class FindingsAdrRulesClient : IAdrRulesStore, IDisposable
         return JsonSerializer.Deserialize<AdrRulesPushResult>(payload, JsonOpts) ?? new AdrRulesPushResult();
     }
 
-    /// <summary>GET the active rule-set. Returns an empty list on 404; <see cref="FetchRuleset"/> also reports the status.</summary>
+    /// <summary>GET the active rule-set with a plain-string token; an empty list on 404. Superseded by <see cref="FetchRuleset"/>, which also reports the status.</summary>
+    [Obsolete("Use FetchRuleset(endpoint, Secret), which takes the token as a Tamp.Secret (core ADR 0005) and reports the HTTP status. This string overload will be removed in a future minor version.")]
     public IReadOnlyList<AdrRuleWithRef> FetchActive(string endpoint, string ingestToken)
-        => FetchRuleset(endpoint, new Secret(TokenName, ingestToken)).Rules;
+        => FetchRuleset(endpoint, FindingsAuth.Wrap(ingestToken)).Rules;
 
     /// <inheritdoc cref="IAdrRulesStore.FetchRuleset"/>
     public AdrRulesetFetch FetchRuleset(string endpoint, Secret ingestToken)
@@ -162,13 +153,8 @@ public sealed class FindingsAdrRulesClient : IAdrRulesStore, IDisposable
 
     private HttpResponseMessage Send(HttpMethod method, string url, Secret token, string? body)
     {
-        ArgumentNullException.ThrowIfNull(token);
         var req = new HttpRequestMessage(method, url);
-        // The one place the ingest token leaves its Secret: the Authorization header of the request.
-#pragma warning disable TAMP004
-        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Reveal());
-#pragma warning restore TAMP004
-        req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        FindingsAuth.Authorize(req, token);
         if (body is not null)
             req.Content = new StringContent(body, Encoding.UTF8, "application/json");
         return _http.Send(req);

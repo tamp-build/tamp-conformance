@@ -53,8 +53,10 @@ The semantic path is **bring-your-own-key**: pick a provider by dropping in an `
 The API key/credentials are the adapter's concern. Each adapter takes them as a Tamp `Secret` (core ADR 0005), so a
 build's `[Secret]` parameter passes straight through, or reads them from the environment (or
 `~/.claude/credentials.json` for local Anthropic use) with `FromEnvironment`. They are revealed only into the
-request header or SigV4 signature and are **never emitted** on the build stream. The findings ingest token for the
-integrated gate is `IHazConformance.FindingsIngestSecret`, also a `Secret`.
+request header or SigV4 signature and are **never emitted** on the build stream. The findings ingest token is a
+`Secret` too: `IHazConformance.FindingsIngestSecret` for the integrated gate, and the `Secret` overloads on every
+findings client (`FindingsAdrRulesClient`, `FindingsEvidenceClient`, `FindingsDiagnosticsClient`,
+`FindingsZtProfileClient`, `FindingsComplianceProfileClient`, `ControlProfileSource.FromFindings`).
 
 ```csharp
 [Secret("Anthropic API key", EnvironmentVariable = "ANTHROPIC_API_KEY")] readonly Secret AnthropicKey = null!;
@@ -63,7 +65,7 @@ ISemanticEvaluator? IHazConformance.SemanticEvaluator =>
     new LlmSemanticEvaluator(new AnthropicChat(AnthropicKey, new ModelConfig { ModelId = "claude-haiku-4-5" }));
 ```
 
-The `string` constructors (and `AwsSigV4.Credentials.SecretAccessKey` / `SessionToken`,
+The `string` constructors and token overloads (and `AwsSigV4.Credentials.SecretAccessKey` / `SessionToken`,
 `IHazConformance.FindingsIngestToken`) still work but are obsolete and will be removed in a future minor version.
 
 | Adapter package | Covers |

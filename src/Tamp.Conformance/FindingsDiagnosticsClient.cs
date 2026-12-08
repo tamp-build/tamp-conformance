@@ -1,5 +1,4 @@
 using System.Net.Http;
-using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 
@@ -18,6 +17,14 @@ public interface IDiagnosticsIngestClient
 {
     /// <summary>POST canonical BuildEvents (NDJSON) to findings' diagnostics surface; it keeps only <c>diagnostic.emitted</c> whose ruleId starts <c>undocumented-decision:</c> and skips the rest.</summary>
     DiagnosticsIngestResult PostNdjson(string endpoint, string ingestToken, string ndjson);
+
+    /// <summary>
+    /// <see cref="PostNdjson(string, string, string)"/> with the ingest token as a <see cref="Secret"/> (core ADR 0005).
+    /// The default reveals it to the string member, so existing clients keep working;
+    /// <see cref="FindingsDiagnosticsClient"/> reveals it only into the request header.
+    /// </summary>
+    DiagnosticsIngestResult PostNdjson(string endpoint, Secret ingestToken, string ndjson)
+        => PostNdjson(endpoint, FindingsAuth.RevealForLegacyImplementation(ingestToken), ndjson);
 }
 
 /// <summary>
@@ -36,15 +43,20 @@ public sealed class FindingsDiagnosticsClient : IDiagnosticsIngestClient, IDispo
 
     public FindingsDiagnosticsClient(HttpClient? http = null) => _http = http ?? new HttpClient();
 
+    /// <summary>POST with a plain-string token. Superseded by the <see cref="Secret"/> overload.</summary>
+    [Obsolete("Pass the ingest token as a Tamp.Secret (core ADR 0005) so it stays redacted. This string overload will be removed in a future minor version.")]
     public DiagnosticsIngestResult PostNdjson(string endpoint, string ingestToken, string ndjson)
+        => PostNdjson(endpoint, FindingsAuth.Wrap(ingestToken), ndjson);
+
+    /// <inheritdoc cref="IDiagnosticsIngestClient.PostNdjson(string, Secret, string)"/>
+    public DiagnosticsIngestResult PostNdjson(string endpoint, Secret ingestToken, string ndjson)
     {
         var url = endpoint.TrimEnd('/') + Path;
         using var req = new HttpRequestMessage(HttpMethod.Post, url)
         {
             Content = new StringContent(ndjson, Encoding.UTF8, "application/x-ndjson"),
         };
-        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ingestToken);
-        req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        FindingsAuth.Authorize(req, ingestToken);
 
         using var resp = _http.Send(req);
         var payload = new StreamReader(resp.Content.ReadAsStream()).ReadToEnd();
