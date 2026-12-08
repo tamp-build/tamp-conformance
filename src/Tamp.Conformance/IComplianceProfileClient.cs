@@ -10,6 +10,14 @@ namespace Tamp.Conformance;
 public interface IComplianceProfileClient
 {
     ComplianceProfile Get(string endpoint, string ingestToken);
+
+    /// <summary>
+    /// <see cref="Get(string, string)"/> with the ingest token as a <see cref="Secret"/> (core ADR 0005). The default
+    /// reveals it to the string member, so existing clients keep working; <see cref="FindingsComplianceProfileClient"/>
+    /// reveals it only into the request header.
+    /// </summary>
+    ComplianceProfile Get(string endpoint, Secret ingestToken)
+        => Get(endpoint, FindingsAuth.RevealForLegacyImplementation(ingestToken));
 }
 
 /// <summary>The project compliance profile returned by tamp-findings (subset consumed by conformance).</summary>

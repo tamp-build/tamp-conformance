@@ -26,9 +26,20 @@ public sealed class ControlProfileSource
     public static ControlProfileSource Manual(string framework, string? controlExample = null, string? catalogueHint = null)
         => new(new ManualSpec(framework, controlExample, catalogueHint), null);
 
-    /// <summary>Fetch the framework from tamp-findings via the project's ingest token (integrated track).</summary>
+    /// <summary>
+    /// Fetch the framework from tamp-findings via the project's ingest token (integrated track). The token is a
+    /// <see cref="Secret"/> (core ADR 0005), revealed only into the request header.
+    /// </summary>
+    public static ControlProfileSource FromFindings(string endpoint, Secret ingestToken, IComplianceProfileClient? client = null)
+    {
+        ArgumentNullException.ThrowIfNull(ingestToken);
+        return new(null, new FindingsSpec(endpoint, ingestToken, client ?? new FindingsComplianceProfileClient()));
+    }
+
+    /// <summary>The findings track with a plain-string token. Superseded by the <see cref="Secret"/> overload.</summary>
+    [Obsolete("Pass the ingest token as a Tamp.Secret (core ADR 0005) so it stays redacted. This string overload will be removed in a future minor version.")]
     public static ControlProfileSource FromFindings(string endpoint, string ingestToken, IComplianceProfileClient? client = null)
-        => new(null, new FindingsSpec(endpoint, ingestToken, client ?? new FindingsComplianceProfileClient()));
+        => FromFindings(endpoint, FindingsAuth.Wrap(ingestToken), client);
 
     /// <summary>
     /// Build from (env-style) config, enforcing mutual exclusivity: set EITHER a manual framework OR a
@@ -52,7 +63,7 @@ public sealed class ControlProfileSource
 
         if (string.IsNullOrWhiteSpace(findingsEndpoint) || string.IsNullOrWhiteSpace(ingestToken))
             throw new InvalidOperationException("FromFindings requires BOTH a findings endpoint and an ingest token.");
-        return FromFindings(findingsEndpoint, ingestToken, client);
+        return FromFindings(findingsEndpoint, FindingsAuth.Wrap(ingestToken), client);
     }
 
     /// <summary>Resolve to the concrete framework + controls, fetching from findings if that is the source.</summary>
@@ -82,7 +93,7 @@ public sealed class ControlProfileSource
     }
 
     private sealed record ManualSpec(string Framework, string? ControlExample, string? CatalogueHint);
-    private sealed record FindingsSpec(string Endpoint, string IngestToken, IComplianceProfileClient Client);
+    private sealed record FindingsSpec(string Endpoint, Secret IngestToken, IComplianceProfileClient Client);
 }
 
 /// <summary>The resolved framework used to build an <see cref="ExtractionProfile"/> and stamp the committed rules.</summary>

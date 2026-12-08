@@ -34,7 +34,7 @@ public sealed class BedrockChatTests
     private static AwsSigV4.Credentials Creds() => new()
     {
         AccessKeyId = "AKIDEXAMPLE",
-        SecretAccessKey = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+        SecretKey = TestSecrets.Key("wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"),
         Region = "us-east-1",
     };
 
@@ -79,7 +79,7 @@ public sealed class BedrockChatTests
         var handler = new CapturingHandler("""{"content":[]}""");
         using var http = new HttpClient(handler);
         var config = new ModelConfig { ModelId = "m", MaxTokens = 10 };
-        new BedrockChat(Creds() with { SessionToken = "FQoGZ...session" }, config, http).Complete("s", "u");
+        new BedrockChat(Creds() with { Token = TestSecrets.Key("FQoGZ...session") }, config, http).Complete("s", "u");
         Assert.Contains("x-amz-security-token", handler.Authorization);      // temporary creds signed correctly
     }
 }

@@ -10,24 +10,34 @@ namespace Tamp.Conformance.Anthropic;
 /// <summary>
 /// Anthropic (Claude) <see cref="IChatCompletion"/> — a thin HTTP shim over the Messages API. The
 /// recommended default provider; endpoint is overridable via <see cref="ModelConfig.Endpoint"/> for an
-/// Anthropic-compatible gateway. The API key is supplied by the caller (read from the environment or
-/// <c>~/.claude/credentials.json</c> via <see cref="FromEnvironment"/>) and only ever travels in the
-/// request header — never emitted on the build stream.
+/// Anthropic-compatible gateway. The API key is a <see cref="Secret"/> (core ADR 0005) supplied by the caller — a
+/// build's <c>[Secret]</c> parameter, or the environment / <c>~/.claude/credentials.json</c> via
+/// <see cref="FromEnvironment"/> — and is revealed only into the request header, never emitted on the build stream.
 /// </summary>
 public sealed class AnthropicChat : IChatCompletion, IDisposable
 {
     private const string DefaultEndpoint = "https://api.anthropic.com";
     private const string AnthropicVersion = "2023-06-01";
+    private const string KeyName = "ANTHROPIC_API_KEY";
 
     private readonly HttpClient _http;
-    private readonly string _apiKey;
+    private readonly Secret _apiKey;
     private readonly ModelConfig _config;
 
-    public AnthropicChat(string apiKey, ModelConfig config, HttpClient? http = null)
+    /// <summary>Create a client. <paramref name="apiKey"/> is revealed only into the <c>x-api-key</c> request header.</summary>
+    public AnthropicChat(Secret apiKey, ModelConfig config, HttpClient? http = null)
     {
+        ArgumentNullException.ThrowIfNull(apiKey);
         _apiKey = apiKey;
         _config = config;
         _http = http ?? new HttpClient();
+    }
+
+    /// <summary>Create a client from a plain-string key. Superseded by the <see cref="Secret"/> overload.</summary>
+    [Obsolete("Pass the API key as a Tamp.Secret (core ADR 0005) so it stays redacted. This string overload will be removed in a future minor version.")]
+    public AnthropicChat(string apiKey, ModelConfig config, HttpClient? http = null)
+        : this(new Secret(KeyName, apiKey), config, http)
+    {
     }
 
     public string ModelId => $"anthropic/{_config.ModelId}";
@@ -50,7 +60,10 @@ public sealed class AnthropicChat : IChatCompletion, IDisposable
         {
             Content = new StringContent(body, Encoding.UTF8, "application/json"),
         };
-        req.Headers.TryAddWithoutValidation("x-api-key", _apiKey);
+        // The one place the key leaves its Secret: the request header.
+#pragma warning disable TAMP004
+        req.Headers.TryAddWithoutValidation("x-api-key", _apiKey.Reveal());
+#pragma warning restore TAMP004
         req.Headers.TryAddWithoutValidation("anthropic-version", AnthropicVersion);
         req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
 
@@ -88,7 +101,7 @@ public sealed class AnthropicChat : IChatCompletion, IDisposable
             key = ReadKeyFromCredentialsFile();
         if (string.IsNullOrEmpty(key))
             throw new InvalidOperationException("No Anthropic API key: set ANTHROPIC_API_KEY or add anthropic_api_key to ~/.claude/credentials.json.");
-        return new AnthropicChat(key, config);
+        return new AnthropicChat(new Secret(KeyName, key), config);
     }
 
     private static string? ReadKeyFromCredentialsFile()

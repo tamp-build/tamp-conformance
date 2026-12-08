@@ -31,6 +31,11 @@ Verdicts are `pass | fail | unknown | error` (matching tamp-findings' model). Th
 files. `unknown` **blocks** (with a different remedy than `fail`) and is *never* a silent pass: a check
 that did not run is an unanswered question, not a green build.
 
+That holds for the run as a whole, too. A run with **no rules to check** — tamp-findings answered 404 for the
+rule-set, the fetched set is empty, or the repo has no ADRs — records one `unknown` verdict with ADR ref `*` and
+rule id `rules-missing`, naming the endpoint and HTTP status where there is one. It blocks when enforcing and is
+reported, without blocking, when advisory.
+
 The verify pass decides `fail` vs `unknown`: a claimed violation that cannot quote both the ADR text and
 the offending code line resolves to `unknown`, not `fail`.
 
@@ -38,13 +43,33 @@ the offending code line resolves to `unknown`, not `fail`.
 
 A semantic (model-produced) verdict is non-deterministic, so it is **frozen** into the attestation
 snapshot with its `commitSha` + `rulesSha` + `modelId` (a `Provenance` record on the event) rather than
-recomputed — the "snapshot the verdict" posture from core ADR 0023 / tamp-findings ADR 0001.
+recomputed — the "snapshot the verdict" posture from core ADR 0023 / tamp-findings ADR 0001. The `modelId` is
+the evaluator's `IChatCompletion.ModelId` (e.g. `anthropic/claude-opus-4-8`), also on `ConformanceResult.ModelId`;
+deterministic and meta verdicts leave it null. A verdict that went through the adversarial verify pass also carries
+that pass's answer as `verifyVerdict`. `fail` means it confirmed the violation, and tamp-findings records the finding
+as confirmed. `not-confirmed` or `unparseable` means it did not, and the verdict is `unknown`; findings records that
+as disputed.
 
 ## Model support (BYOK)
 
 The semantic path is **bring-your-own-key**: pick a provider by dropping in an `IChatCompletion` adapter.
-The API key/credentials are the adapter's concern, read from the environment (or `~/.claude/credentials.json`
-for local Anthropic use) and **never emitted** on the build stream.
+The API key/credentials are the adapter's concern. Each adapter takes them as a Tamp `Secret` (core ADR 0005), so a
+build's `[Secret]` parameter passes straight through, or reads them from the environment (or
+`~/.claude/credentials.json` for local Anthropic use) with `FromEnvironment`. They are revealed only into the
+request header or SigV4 signature and are **never emitted** on the build stream. The findings ingest token is a
+`Secret` too: `IHazConformance.FindingsIngestSecret` for the integrated gate, and the `Secret` overloads on every
+findings client (`FindingsAdrRulesClient`, `FindingsEvidenceClient`, `FindingsDiagnosticsClient`,
+`FindingsZtProfileClient`, `FindingsComplianceProfileClient`, `ControlProfileSource.FromFindings`).
+
+```csharp
+[Secret("Anthropic API key", EnvironmentVariable = "ANTHROPIC_API_KEY")] readonly Secret AnthropicKey = null!;
+
+ISemanticEvaluator? IHazConformance.SemanticEvaluator =>
+    new LlmSemanticEvaluator(new AnthropicChat(AnthropicKey, new ModelConfig { ModelId = "claude-haiku-4-5" }));
+```
+
+The `string` constructors and token overloads (and `AwsSigV4.Credentials.SecretAccessKey` / `SessionToken`,
+`IHazConformance.FindingsIngestToken`) still work but are obsolete and will be removed in a future minor version.
 
 | Adapter package | Covers |
 |---|---|
@@ -90,7 +115,12 @@ schema-valid, runnable rules — sparse and slow, but a reasonable **air-gapped 
 **tamp-findings is the authoritative store** for rules, results, and scoring ([ADR 0003](docs/adr/0003-findings-system-of-record.md)).
 Generation writes rules to the working tree as a review artifact, then **pushes** them to findings
 (`POST /projects/self/adr-rules`); the gate **fetches** the active set back (`GET /projects/self/adr-ruleset`)
-and runs against it (`ConformanceRunner.CheckFetched`). Each rule carries the `sourceSha` of the ADR it came
+and runs against it (`ConformanceRunner.CheckFetched`). A 404 or an empty set is not a pass: it is the
+run-level `unknown` described under [the four-valued verdict](#the-four-valued-verdict). In a build,
+`CheckAdrConformance` uses findings whenever an `AdrRulesStore` is wired, and the committed rules only when none is.
+A store without its `FindingsEndpoint` or `FindingsIngestSecret` is a configuration error (a run-level `unknown`,
+rule id `findings-misconfigured`, naming what is missing), never a quiet switch to the committed rules, and the
+target logs which rule source it used. Each rule carries the `sourceSha` of the ADR it came
 from, so the staleness discipline still holds — an ADR that changed without its rules being regenerated fails
 closed, closing the loophole where an edited decision silently stops being enforced.
 

@@ -37,7 +37,7 @@ public sealed class FindingsDiagnosticsClientTests
         var client = new FindingsDiagnosticsClient(http);
 
         var ndjson = "{\"type\":\"diagnostic.emitted\",\"payload\":{\"$type\":\"diagnostic.emitted\",\"ruleId\":\"undocumented-decision:new-dependency\"}}\n";
-        var result = client.PostNdjson("https://findings.example/", "prj_abc", ndjson);
+        var result = client.PostNdjson("https://findings.example/", TestSecrets.Key("prj_abc"), ndjson);
 
         Assert.Equal(HttpMethod.Post, handler.Method);
         Assert.Equal("https://findings.example/ingest/diagnostics", handler.Url);   // separate from /ingest/conformance
@@ -53,7 +53,7 @@ public sealed class FindingsDiagnosticsClientTests
     {
         var handler = new CapturingHandler("""{"error":"bad token"}""", HttpStatusCode.Unauthorized);
         using var http = new HttpClient(handler);
-        var ex = Assert.Throws<HttpRequestException>(() => new FindingsDiagnosticsClient(http).PostNdjson("https://f", "nope", "x"));
+        var ex = Assert.Throws<HttpRequestException>(() => new FindingsDiagnosticsClient(http).PostNdjson("https://f", TestSecrets.Key("nope"), "x"));
         Assert.Contains("401", ex.Message);
     }
 }

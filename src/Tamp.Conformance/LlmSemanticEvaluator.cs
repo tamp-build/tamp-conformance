@@ -27,6 +27,20 @@ public sealed class LlmSemanticEvaluator : ISemanticEvaluator
         _verify = verify;
     }
 
+    /// <summary>The wrapped model's <see cref="IChatCompletion.ModelId"/>; stamped on every result this evaluator returns.</summary>
+    public string ModelId => _model.ModelId;
+
+    // Provenance.VerifyVerdict values. tamp-findings (ConformanceIngestService.ParseVerify, da0a9f5) compares
+    // verifyVerdict case-insensitively with the finding's verdict: EQUAL → Confirmed, DIFFERENT → Disputed,
+    // absent → NotRun. So a confirmed violation carries "fail" (the verdict is fail), and a violation the verify pass
+    // did not confirm — whose verdict becomes unknown — must carry something other than "unknown".
+
+    /// <summary><see cref="ConformanceResult.VerifyVerdict"/> when the verify pass answered and did not confirm the claimed violation (verdict <c>unknown</c>; findings reads it as disputed).</summary>
+    public const string VerifyNotConfirmed = "not-confirmed";
+
+    /// <summary><see cref="ConformanceResult.VerifyVerdict"/> when the verify pass ran but its answer could not be parsed (verdict <c>unknown</c>; findings reads it as disputed).</summary>
+    public const string VerifyUnparseable = "unparseable";
+
     private const string EvalSystem = """
         You check whether code honors ONE architectural rule from an ADR.
         Read the rule claim and the provided files, then respond with ONLY JSON:
@@ -47,7 +61,7 @@ public sealed class LlmSemanticEvaluator : ISemanticEvaluator
 
     public ConformanceResult Evaluate(AdrRuleSet set, AdrRule rule, IReadOnlyList<AbsolutePath> inScopeFiles)
     {
-        ConformanceResult Result(string verdict, string method, string? evidence = null, string? file = null, int? line = null, string? adrQuote = null) => new()
+        ConformanceResult Result(string verdict, string method, string? evidence = null, string? file = null, int? line = null, string? adrQuote = null, string? verifyVerdict = null) => new()
         {
             AdrRef = set.Adr,
             RuleId = rule.Id,
@@ -63,6 +77,8 @@ public sealed class LlmSemanticEvaluator : ISemanticEvaluator
             ZtFunction = rule.ZtFunction,
             ZtStage = rule.ZtStage,
             MandateId = rule.MandateId,
+            ModelId = _model.ModelId,
+            VerifyVerdict = verifyVerdict,
         };
 
         if (inScopeFiles.Count == 0)
@@ -88,7 +104,7 @@ public sealed class LlmSemanticEvaluator : ISemanticEvaluator
         if (verdict != ConformanceVerdict.Fail)
             return Result(verdict, ConformanceMethod.Semantic, eval.CodeEvidence, eval.File, eval.Line, eval.AdrQuote);
 
-        // A fail that cannot quote both sides is not a fail — it is unknown.
+        // A fail that cannot quote both sides is not a fail — it is unknown. No verify pass runs, so no VerifyVerdict.
         if (string.IsNullOrEmpty(eval.CodeEvidence) || string.IsNullOrEmpty(eval.AdrQuote))
             return Result(ConformanceVerdict.Unknown, ConformanceMethod.Verify, "claimed violation without quotable evidence");
 
@@ -108,9 +124,15 @@ public sealed class LlmSemanticEvaluator : ISemanticEvaluator
             verify = null;
         }
 
-        return verify?.Confirmed == true
-            ? Result(ConformanceVerdict.Fail, ConformanceMethod.Verify, eval.CodeEvidence, eval.File, eval.Line, eval.AdrQuote)
-            : Result(ConformanceVerdict.Unknown, ConformanceMethod.Verify, $"verify did not confirm: {verify?.Reason ?? "unparseable verify"}");
+        if (verify is null)
+            return Result(ConformanceVerdict.Unknown, ConformanceMethod.Verify, "verify did not confirm: unparseable verify",
+                verifyVerdict: VerifyUnparseable);
+
+        return verify.Confirmed
+            ? Result(ConformanceVerdict.Fail, ConformanceMethod.Verify, eval.CodeEvidence, eval.File, eval.Line, eval.AdrQuote,
+                verifyVerdict: ConformanceVerdict.Fail)
+            : Result(ConformanceVerdict.Unknown, ConformanceMethod.Verify, $"verify did not confirm: {verify.Reason ?? "no reason given"}",
+                verifyVerdict: VerifyNotConfirmed);
     }
 
     private string BuildEvalPrompt(AdrRule rule, IReadOnlyList<AbsolutePath> files)

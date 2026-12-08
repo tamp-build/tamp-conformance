@@ -35,7 +35,7 @@ public sealed class FindingsEvidenceClientTests
         var client = new FindingsEvidenceClient(http);
 
         var ndjson = "{\"type\":\"conformance.evaluated\",\"payload\":{\"$type\":\"conformance.evaluated\"}}\n{\"type\":\"target.finished\"}";
-        var result = client.PostNdjson("https://findings.example/", "prj_abc", ndjson);
+        var result = client.PostNdjson("https://findings.example/", TestSecrets.Key("prj_abc"), ndjson);
 
         Assert.Equal("https://findings.example/ingest/conformance", handler.Url);
         Assert.Equal("Bearer prj_abc", handler.Authorization);
@@ -52,7 +52,7 @@ public sealed class FindingsEvidenceClientTests
         var handler = new CapturingHandler("""{"error":"bad token"}""", HttpStatusCode.Unauthorized);
         using var http = new HttpClient(handler);
         var client = new FindingsEvidenceClient(http);
-        var ex = Assert.Throws<HttpRequestException>(() => client.PostNdjson("https://f", "nope", "{}"));
+        var ex = Assert.Throws<HttpRequestException>(() => client.PostNdjson("https://f", TestSecrets.Key("nope"), "{}"));
         Assert.Contains("401", ex.Message);
     }
 }

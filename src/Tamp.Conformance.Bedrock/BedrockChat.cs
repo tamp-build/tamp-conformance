@@ -105,8 +105,8 @@ public sealed class BedrockChat : IChatCompletion, IDisposable
         return new BedrockChat(new AwsSigV4.Credentials
         {
             AccessKeyId = access,
-            SecretAccessKey = secret,
-            SessionToken = session,
+            SecretKey = new Secret("AWS_SECRET_ACCESS_KEY", secret),
+            Token = string.IsNullOrEmpty(session) ? null : new Secret("AWS_SESSION_TOKEN", session),
             Region = region,
         }, config);
     }

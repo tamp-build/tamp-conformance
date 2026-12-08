@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net.Http;
 using Tamp.Conformance.Bedrock;
 using Xunit;
 
@@ -32,4 +33,71 @@ public sealed class AwsSigV4Tests
     [InlineData("keep-._~", "keep-._~")]   // RFC 3986 unreserved untouched
     public void EncodePathSegment_Percent_Encodes_Reserved_Chars(string input, string expected)
         => Assert.Equal(expected, AwsSigV4.EncodePathSegment(input));
+
+    private static readonly DateTimeOffset Now = new(2026, 9, 29, 12, 0, 0, TimeSpan.Zero);
+
+    private static HttpRequestMessage SignedRequest(AwsSigV4.Credentials creds)
+    {
+        var body = System.Text.Encoding.UTF8.GetBytes("{}");
+        var req = new HttpRequestMessage(HttpMethod.Post, "https://bedrock-runtime.us-east-1.amazonaws.com/model/m/invoke")
+        {
+            Content = new ByteArrayContent(body),
+        };
+        req.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+        AwsSigV4.Sign(req, body, "bedrock", creds, Now);
+        return req;
+    }
+
+    private static string Header(HttpRequestMessage req, string name)
+        => req.Headers.TryGetValues(name, out var v) ? string.Concat(v) : "";
+
+    [Fact]
+    public void Secret_Credentials_Sign_Exactly_Like_The_Obsolete_String_Ones()
+    {
+        var secret = new AwsSigV4.Credentials
+        {
+            AccessKeyId = "AKIDEXAMPLE", Region = "us-east-1",
+            SecretKey = TestSecrets.Key("wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"), Token = TestSecrets.Key("session-tok"),
+        };
+#pragma warning disable CS0618 // the soft-landing properties under test
+        var legacy = new AwsSigV4.Credentials
+        {
+            AccessKeyId = "AKIDEXAMPLE", Region = "us-east-1",
+            SecretAccessKey = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", SessionToken = "session-tok",
+        };
+        Assert.Equal("session-tok", legacy.SessionToken);                // the obsolete getters still read back
+#pragma warning restore CS0618
+
+        var a = SignedRequest(secret);
+        var b = SignedRequest(legacy);
+
+        Assert.Equal(Header(b, "Authorization"), Header(a, "Authorization"));
+        Assert.Equal("session-tok", Header(a, "x-amz-security-token"));   // the token is revealed into its header
+        Assert.Contains("x-amz-security-token", Header(a, "Authorization"));
+    }
+
+    [Fact]
+    public void Credentials_ToString_Redacts_The_Key_And_Token()
+    {
+        var creds = new AwsSigV4.Credentials
+        {
+            AccessKeyId = "AKIDEXAMPLE", Region = "us-east-1",
+            SecretKey = TestSecrets.Key("super-secret-key"), Token = TestSecrets.Key("super-secret-token"),
+        };
+
+        var text = creds.ToString();
+
+        Assert.DoesNotContain("super-secret-key", text);
+        Assert.DoesNotContain("super-secret-token", text);
+        Assert.Contains("AKIDEXAMPLE", text);
+        Assert.Contains("<Secret:", text);
+    }
+
+    [Fact]
+    public void Signing_Without_A_Secret_Key_Throws()
+    {
+        var creds = new AwsSigV4.Credentials { AccessKeyId = "AKIDEXAMPLE", Region = "us-east-1" };
+        var ex = Assert.Throws<InvalidOperationException>(() => SignedRequest(creds));
+        Assert.Contains("SecretKey", ex.Message);
+    }
 }

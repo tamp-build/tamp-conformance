@@ -6,6 +6,33 @@ The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+### Fixed
+
+- **The conformance gate no longer passes when it has no rules to check** ([#30](https://github.com/tamp-build/tamp-conformance/issues/30)). `ConformanceRunner.CheckFetched` computed `Passed` as `All` over its results, and a fetch that came back empty produced none, so a tamp-findings 404 (wrong endpoint, a token scoped to another project, a ruleset never pushed) passed the build even with `Enforcing` on. `Check` did the same for a repo with no ADRs. A run that produces no verdicts now records one `unknown` with ADR ref `*` and rule id `rules-missing` (`ConformanceRunner.RunLevelAdrRef` / `RulesMissingRuleId`) naming the endpoint and HTTP status. It blocks when enforcing and is reported, without blocking, when advisory. `FetchActive` still returns an empty list on 404; the new `IAdrRulesStore.FetchRuleset` returns an `AdrRulesetFetch` that also carries the URL and status, the new `CheckFetched(AdrRulesetFetch, …)` overload puts them in the verdict, and `CheckAdrConformance` uses both and repeats the reason in its exception.
+
+  **If your enforcing gate passed only because it checked nothing, it now fails.** That includes a repo whose ADRs all have empty rule-sets. Run advisory (`Enforcing = false`) until there are rules.
+
+- **A half-configured findings setup is a configuration error, not a silent switch to the local rules** ([#34](https://github.com/tamp-build/tamp-conformance/issues/34)). `CheckAdrConformance` used the findings rule-set only when the store, endpoint and token were all set, and otherwise checked the committed local rules without a word, so a CI secret missing from a fork PR checked the build against whatever rules happened to be committed. The source is now decided by `AdrRulesStore` alone. With no store, the committed rules are checked. With a store but no `FindingsEndpoint` or `FindingsIngestSecret`, the run records one `unknown` with ADR ref `*` and rule id `findings-misconfigured` (`ConformanceRunner.FindingsMisconfiguredRuleId`) naming what is missing. It blocks when enforcing and is reported, without blocking, when advisory. The target now logs which rule source it used every time.
+
+- **Semantic verdicts are emitted with `Provenance.ModelId`** ([#31](https://github.com/tamp-build/tamp-conformance/issues/31)). The runner never set it, so a `conformance.evaluated` event could not say which model made the call. `LlmSemanticEvaluator` now stamps the model's `IChatCompletion.ModelId` on every result (new `ConformanceResult.ModelId`), `ISemanticEvaluator` gains a defaulted `ModelId` the runner falls back on, and `Provenance.ModelId` is set for `semantic` and `verify` verdicts only. Deterministic and meta verdicts leave it null.
+
+- **Verdicts that went through the verify pass are emitted with `Provenance.VerifyVerdict`** ([#36](https://github.com/tamp-build/tamp-conformance/issues/36)). Nothing set it, so tamp-findings stored every verified finding as verify `NotRun`, and an auditor could not see that a blocking semantic failure had been confirmed. Findings compares `verifyVerdict` with the verdict: equal means confirmed, different means disputed, absent means not run. So a confirmed violation carries `fail`. A violation the verify pass rejected (verdict `unknown`) carries `not-confirmed`, and one whose verify answer could not be parsed carries `unparseable` (`LlmSemanticEvaluator.VerifyNotConfirmed` / `VerifyUnparseable`), both of which findings reads as disputed. Verdicts that never reached a verify pass leave it null. The value is also on the new `ConformanceResult.VerifyVerdict`.
+
+### Security
+
+- **Model keys and the findings token are `Secret`, not `string`** ([#32](https://github.com/tamp-build/tamp-conformance/issues/32), core ADR 0005). Each is revealed only where the request header or SigV4 signature is built, so a build's `[Secret]` parameter passes straight through and a key that reaches a log line or exception prints as `<Secret:…>`.
+  - `AnthropicChat(Secret, …)`, `OpenAiCompatibleChat(Secret, …)` and `OpenAiCompatibleChat.ForPoolside(Secret, …)`. The `string` overloads remain, marked `[Obsolete]`.
+  - `AwsSigV4.Credentials.SecretKey` and `.Token` (`Secret?`, named after the AWS SDK's `ImmutableCredentials`). `SecretAccessKey` and `SessionToken` remain as `[Obsolete]` string views over them and are no longer `required`; signing without a key throws. The record's `ToString` no longer prints the key.
+  - `IHazConformance.FindingsIngestSecret` (`Secret?`). `FindingsIngestToken` remains, `[Obsolete]`, and the new member falls back to it, so a build that overrides the string keeps working.
+  - `IAdrRulesStore.PushGeneration(string, Secret, …)` and `FetchRuleset(string, Secret)`, with default implementations that bridge to the string members, so custom stores keep compiling. `FindingsAdrRulesClient` implements both.
+
+  The obsolete members will be removed in a future minor version.
+
+- **Every other findings client takes the ingest token as a `Secret` too** ([#35](https://github.com/tamp-build/tamp-conformance/issues/35)). All findings clients now set their `Authorization` header in one place, the only place the token is revealed.
+  - `FindingsDiagnosticsClient.PostNdjson`, `FindingsEvidenceClient.PostNdjson` / `PostEventsFile`, `FindingsZtProfileClient.Get`, `FindingsComplianceProfileClient.Get` and `ControlProfileSource.FromFindings` gain `Secret` overloads. Their `string` overloads, and `FindingsAdrRulesClient`'s `PushGeneration(string, string, …)` / `FetchActive`, are now `[Obsolete]`.
+  - `IDiagnosticsIngestClient`, `IEvidenceIngestClient`, `IZtProfileClient` and `IComplianceProfileClient` gain `Secret` members with default implementations that hand the token to the string member, so custom clients keep compiling.
+  - `ControlProfileSource.FromConfig` keeps its string token: it takes env-style configuration, and an overload taking `Secret?` would make a `null` argument ambiguous.
+
 ## [0.5.0] - 2026-11-20 - .NET 11 in, .NET 8 and .NET 9 out
 
 ### Changed

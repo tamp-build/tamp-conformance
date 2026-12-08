@@ -10,19 +10,60 @@ namespace Tamp.Conformance.Bedrock;
 /// <see cref="HttpClient"/> without the AWS SDK, so the Bedrock adapter stays a thin, dependency-free shim
 /// like its Anthropic / OpenAI-compatible siblings. Implements the documented algorithm (canonical request →
 /// string-to-sign → HMAC signing-key chain → <c>Authorization</c> header) for a POST with a JSON body.
-/// The secret key is used only to derive the per-request signing key and is never logged or emitted.
+/// The secret key and session token are <see cref="Secret"/>s (core ADR 0005): the key is revealed only to derive the
+/// per-request signing key, the token only into the <c>x-amz-security-token</c> header. Neither is logged or emitted.
 /// </summary>
 public static class AwsSigV4
 {
     private const string Algorithm = "AWS4-HMAC-SHA256";
 
-    /// <summary>Credentials + region for signing. <see cref="SessionToken"/> is set only for temporary (STS/role) credentials.</summary>
+    /// <summary>
+    /// Credentials + region for signing. <see cref="SecretKey"/> is required; <see cref="Token"/> is set only for
+    /// temporary (STS/role) credentials. (The names follow the AWS SDK's <c>ImmutableCredentials</c>.) The record's
+    /// <c>ToString</c> prints the secrets redacted.
+    /// </summary>
     public sealed record Credentials
     {
         public required string AccessKeyId { get; init; }
-        public required string SecretAccessKey { get; init; }
-        public string? SessionToken { get; init; }
+
+        /// <summary>The secret access key. Revealed only to derive the SigV4 signing key.</summary>
+        public Secret? SecretKey { get; init; }
+
+        /// <summary>The session token for temporary credentials, or null. Revealed only into the <c>x-amz-security-token</c> header and its signed form.</summary>
+        public Secret? Token { get; init; }
+
         public required string Region { get; init; }
+
+        /// <summary>The secret access key as a plain string. Superseded by <see cref="SecretKey"/>.</summary>
+        [Obsolete("Set SecretKey (a Tamp.Secret, core ADR 0005) instead, so the key stays redacted. This string property will be removed in a future minor version.")]
+        public string SecretAccessKey
+        {
+#pragma warning disable TAMP004 // back-compat read of the obsolete string form
+            get => SecretKey?.Reveal() ?? string.Empty;
+#pragma warning restore TAMP004
+            init => SecretKey = new Secret("AWS_SECRET_ACCESS_KEY", value);
+        }
+
+        /// <summary>The session token as a plain string. Superseded by <see cref="Token"/>.</summary>
+        [Obsolete("Set Token (a Tamp.Secret, core ADR 0005) instead, so the token stays redacted. This string property will be removed in a future minor version.")]
+        public string? SessionToken
+        {
+#pragma warning disable TAMP004 // back-compat read of the obsolete string form
+            get => Token?.Reveal();
+#pragma warning restore TAMP004
+            init => Token = string.IsNullOrEmpty(value) ? null : new Secret("AWS_SESSION_TOKEN", value);
+        }
+
+        // Print only the non-secret members and the redacted Secrets; the generated form would print the
+        // obsolete string properties, i.e. the raw key.
+        private bool PrintMembers(StringBuilder builder)
+        {
+            builder.Append("AccessKeyId = ").Append(AccessKeyId)
+                .Append(", SecretKey = ").Append(SecretKey)
+                .Append(", Token = ").Append(Token)
+                .Append(", Region = ").Append(Region);
+            return true;
+        }
     }
 
     /// <summary>
@@ -34,6 +75,11 @@ public static class AwsSigV4
     public static void Sign(HttpRequestMessage request, byte[] payload, string service, Credentials creds, DateTimeOffset nowUtc)
     {
         var uri = request.RequestUri ?? throw new InvalidOperationException("Request URI is required for signing.");
+        var secretKey = creds.SecretKey ?? throw new InvalidOperationException("AwsSigV4.Credentials.SecretKey is required for signing.");
+        // The two places the credentials leave their Secrets: the security-token header and the signing-key derivation.
+#pragma warning disable TAMP004
+        var sessionToken = creds.Token?.Reveal();
+#pragma warning restore TAMP004
         var amzDate = nowUtc.ToString("yyyyMMddTHHmmssZ", CultureInfo.InvariantCulture);
         var dateStamp = nowUtc.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
         var payloadHash = Hex(Sha256(payload));
@@ -41,8 +87,8 @@ public static class AwsSigV4
         // Content-type must be on the message content (set by the caller); host + amz headers we own here.
         request.Headers.TryAddWithoutValidation("x-amz-date", amzDate);
         request.Headers.TryAddWithoutValidation("x-amz-content-sha256", payloadHash);
-        if (!string.IsNullOrEmpty(creds.SessionToken))
-            request.Headers.TryAddWithoutValidation("x-amz-security-token", creds.SessionToken);
+        if (!string.IsNullOrEmpty(sessionToken))
+            request.Headers.TryAddWithoutValidation("x-amz-security-token", sessionToken);
 
         var host = uri.Host;
         var contentType = request.Content?.Headers.ContentType?.ToString() ?? "application/json";
@@ -55,8 +101,8 @@ public static class AwsSigV4
             ["x-amz-content-sha256"] = payloadHash,
             ["x-amz-date"] = amzDate,
         };
-        if (!string.IsNullOrEmpty(creds.SessionToken))
-            signed["x-amz-security-token"] = creds.SessionToken!;
+        if (!string.IsNullOrEmpty(sessionToken))
+            signed["x-amz-security-token"] = sessionToken;
 
         var signedHeaderNames = string.Join(";", signed.Keys);
         var canonicalHeaders = new StringBuilder();
@@ -80,7 +126,9 @@ public static class AwsSigV4
             .Append(Hex(Sha256(Encoding.UTF8.GetBytes(canonicalRequest))))
             .ToString();
 
-        var signingKey = SigningKey(creds.SecretAccessKey, dateStamp, creds.Region, service);
+#pragma warning disable TAMP004
+        var signingKey = SigningKey(secretKey.Reveal(), dateStamp, creds.Region, service);
+#pragma warning restore TAMP004
         var signature = Hex(HmacSha256(signingKey, Encoding.UTF8.GetBytes(stringToSign)));
 
         var authorization =

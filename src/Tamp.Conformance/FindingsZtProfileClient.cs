@@ -1,6 +1,5 @@
 using System.Net;
 using System.Net.Http;
-using System.Net.Http.Headers;
 using System.Text.Json;
 
 namespace Tamp.Conformance;
@@ -10,6 +9,14 @@ public interface IZtProfileClient
 {
     /// <summary>Returns the project's ZT profile, or <see langword="null"/> when the project is not ZT-scored (findings returns 404).</summary>
     ZtProfile? Get(string endpoint, string ingestToken);
+
+    /// <summary>
+    /// <see cref="Get(string, string)"/> with the ingest token as a <see cref="Secret"/> (core ADR 0005). The default
+    /// reveals it to the string member, so existing clients keep working; <see cref="FindingsZtProfileClient"/>
+    /// reveals it only into the request header.
+    /// </summary>
+    ZtProfile? Get(string endpoint, Secret ingestToken)
+        => Get(endpoint, FindingsAuth.RevealForLegacyImplementation(ingestToken));
 }
 
 /// <summary>
@@ -25,12 +32,16 @@ public sealed class FindingsZtProfileClient : IZtProfileClient, IDisposable
 
     public FindingsZtProfileClient(HttpClient? http = null) => _http = http ?? new HttpClient();
 
-    public ZtProfile? Get(string endpoint, string ingestToken)
+    /// <summary>Fetch with a plain-string token. Superseded by the <see cref="Secret"/> overload.</summary>
+    [Obsolete("Pass the ingest token as a Tamp.Secret (core ADR 0005) so it stays redacted. This string overload will be removed in a future minor version.")]
+    public ZtProfile? Get(string endpoint, string ingestToken) => Get(endpoint, FindingsAuth.Wrap(ingestToken));
+
+    /// <inheritdoc cref="IZtProfileClient.Get(string, Secret)"/>
+    public ZtProfile? Get(string endpoint, Secret ingestToken)
     {
         var url = endpoint.TrimEnd('/') + Path;
         using var req = new HttpRequestMessage(HttpMethod.Get, url);
-        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ingestToken);
-        req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        FindingsAuth.Authorize(req, ingestToken);
 
         using var resp = _http.Send(req);
         if (resp.StatusCode == HttpStatusCode.NotFound)

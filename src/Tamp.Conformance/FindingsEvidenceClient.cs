@@ -1,5 +1,4 @@
 using System.Net.Http;
-using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 
@@ -18,6 +17,14 @@ public interface IEvidenceIngestClient
 {
     /// <summary>POST canonical BuildEvents (NDJSON, one per line) to findings; it filters <c>conformance.evaluated</c> and skips the rest.</summary>
     IngestResult PostNdjson(string endpoint, string ingestToken, string ndjson);
+
+    /// <summary>
+    /// <see cref="PostNdjson(string, string, string)"/> with the ingest token as a <see cref="Secret"/> (core ADR 0005).
+    /// The default reveals it to the string member, so existing clients keep working;
+    /// <see cref="FindingsEvidenceClient"/> reveals it only into the request header.
+    /// </summary>
+    IngestResult PostNdjson(string endpoint, Secret ingestToken, string ndjson)
+        => PostNdjson(endpoint, FindingsAuth.RevealForLegacyImplementation(ingestToken), ndjson);
 }
 
 /// <summary>
@@ -34,15 +41,20 @@ public sealed class FindingsEvidenceClient : IEvidenceIngestClient, IDisposable
 
     public FindingsEvidenceClient(HttpClient? http = null) => _http = http ?? new HttpClient();
 
+    /// <summary>POST with a plain-string token. Superseded by the <see cref="Secret"/> overload.</summary>
+    [Obsolete("Pass the ingest token as a Tamp.Secret (core ADR 0005) so it stays redacted. This string overload will be removed in a future minor version.")]
     public IngestResult PostNdjson(string endpoint, string ingestToken, string ndjson)
+        => PostNdjson(endpoint, FindingsAuth.Wrap(ingestToken), ndjson);
+
+    /// <inheritdoc cref="IEvidenceIngestClient.PostNdjson(string, Secret, string)"/>
+    public IngestResult PostNdjson(string endpoint, Secret ingestToken, string ndjson)
     {
         var url = endpoint.TrimEnd('/') + Path;
         using var req = new HttpRequestMessage(HttpMethod.Post, url)
         {
             Content = new StringContent(ndjson, Encoding.UTF8, "application/x-ndjson"),
         };
-        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ingestToken);
-        req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        FindingsAuth.Authorize(req, ingestToken);
 
         using var resp = _http.Send(req);
         var payload = new StreamReader(resp.Content.ReadAsStream()).ReadToEnd();
@@ -53,8 +65,13 @@ public sealed class FindingsEvidenceClient : IEvidenceIngestClient, IDisposable
     }
 
     /// <summary>Convenience: read an NDJSON events file (e.g. the TAMP_EVENTS sink) and forward it.</summary>
-    public IngestResult PostEventsFile(string endpoint, string ingestToken, string ndjsonFilePath)
+    public IngestResult PostEventsFile(string endpoint, Secret ingestToken, string ndjsonFilePath)
         => PostNdjson(endpoint, ingestToken, File.ReadAllText(ndjsonFilePath));
+
+    /// <summary>Forward an events file with a plain-string token. Superseded by the <see cref="Secret"/> overload.</summary>
+    [Obsolete("Pass the ingest token as a Tamp.Secret (core ADR 0005) so it stays redacted. This string overload will be removed in a future minor version.")]
+    public IngestResult PostEventsFile(string endpoint, string ingestToken, string ndjsonFilePath)
+        => PostEventsFile(endpoint, FindingsAuth.Wrap(ingestToken), ndjsonFilePath);
 
     public void Dispose() => _http.Dispose();
 

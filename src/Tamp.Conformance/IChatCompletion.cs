@@ -26,8 +26,9 @@ public interface IChatCompletion
 }
 
 /// <summary>
-/// Provider-neutral model knobs. The API key is the adapter's concern (it registers it with the build's
-/// redaction table via <c>Secret</c>), not carried here, so core stays independent of any provider's auth.
+/// Provider-neutral model knobs. The API key is the adapter's concern (each adapter takes it as a
+/// <c>Tamp.Secret</c>, core ADR 0005, and reveals it only into the request), not carried here, so core stays
+/// independent of any provider's auth.
 /// <see cref="Endpoint"/> is the base-URL override that points an adapter at a gov region, Azure, Poolside,
 /// or a self-hosted air-gapped endpoint.
 /// </summary>
