@@ -455,4 +455,119 @@ public sealed class ConformanceRunnerTests : IDisposable
         public string? FindingsEndpoint => "https://findings.example";
         public string? FindingsIngestToken => "prj_legacy";
     }
+
+    // ---- #34: a half-configured findings setup is a configuration error, not a fallback ----
+
+    private sealed class ConfigurableBuild : IHazConformance
+    {
+        public ConfigurableBuild(ConformanceOptions options, IAdrRulesStore? store, string? endpoint, Secret? token)
+        {
+            ConformanceOptions = options; AdrRulesStore = store; FindingsEndpoint = endpoint; FindingsIngestSecret = token;
+        }
+        public ConformanceOptions ConformanceOptions { get; }
+        public IRuleExtractor RuleExtractor => new FakeExtractor();
+        public IAdrRulesStore? AdrRulesStore { get; }
+        public string? FindingsEndpoint { get; }
+        public Secret? FindingsIngestSecret { get; }
+    }
+
+    /// <summary>Committed local rules that would FAIL this repo, so using them by mistake is visible.</summary>
+    private void CommitFailingLocalRules(ConformanceOptions options)
+    {
+        Write("docs/adr/0001-pins.md", "# ADR 0001\nexact pins only.\n");
+        Write("src/App.csproj", "<Project><PackageReference Version=\"*\" /></Project>");
+        ConformanceRunner.GenerateRules(new FakeExtractor(), options);
+    }
+
+    public static TheoryData<string?, bool, string> HalfConfigured => new()
+    {
+        { null, true, "FindingsEndpoint is not set" },
+        { "   ", true, "FindingsEndpoint is not set" },
+        { "https://findings.example", false, "FindingsIngestSecret is not set" },
+        { null, false, "FindingsEndpoint and FindingsIngestSecret is not set" },
+    };
+
+    [Theory]
+    [MemberData(nameof(HalfConfigured))]
+    public void Gate_With_A_Store_But_Missing_Settings_Fails_Naming_What_Is_Missing(string? endpoint, bool hasToken, string expected)
+    {
+        CommitFailingLocalRules(_options);
+        var store = new LegacyStore(rules: new[] { DeterministicRule() });
+        var build = new ConfigurableBuild(_options, store, endpoint, hasToken ? TestSecrets.Key("prj_x") : null);
+        var log = new StringWriter();
+
+        var ex = Assert.Throws<InvalidOperationException>(() => ConformanceGate.Run(build, log));
+
+        Assert.Contains(expected, ex.Message);
+        Assert.Contains("0 fail", ex.Message);                         // the failing local rules were NOT run
+        Assert.Contains(expected, log.ToString());                      // and the log says why nothing was checked
+        Assert.Null(store.SeenToken);                                   // nor was findings called
+    }
+
+    [Theory]
+    [MemberData(nameof(HalfConfigured))]
+    public void Gate_With_A_Store_But_Missing_Settings_Reports_But_Passes_When_Advisory(string? endpoint, bool hasToken, string expected)
+    {
+        CommitFailingLocalRules(_options);
+        var advisory = _options with { Enforcing = false };
+        var build = new ConfigurableBuild(advisory, new LegacyStore(rules: null), endpoint, hasToken ? TestSecrets.Key("prj_x") : null);
+
+        var result = ConformanceGate.Run(build, TextWriter.Null);
+
+        Assert.True(result.Passed);
+        var meta = Assert.Single(result.Results);                       // only the config error; no local verdicts
+        Assert.Equal(ConformanceRunner.RunLevelAdrRef, meta.AdrRef);
+        Assert.Equal(ConformanceRunner.FindingsMisconfiguredRuleId, meta.RuleId);
+        Assert.Equal(ConformanceVerdict.Unknown, meta.Verdict);
+        Assert.False(meta.Blocks);
+        Assert.Contains(expected, meta.CodeEvidence);
+    }
+
+    [Fact]
+    public void Gate_With_No_Store_Checks_The_Committed_Rules_And_Says_So()
+    {
+        CommitFailingLocalRules(_options);
+        // An endpoint and token with no store: the store alone decides the source.
+        var build = new ConfigurableBuild(_options, store: null, "https://findings.example", TestSecrets.Key("prj_x"));
+        var log = new StringWriter();
+
+        var ex = Assert.Throws<InvalidOperationException>(() => ConformanceGate.Run(build, log));
+
+        Assert.Contains("1 fail", ex.Message);                         // the committed rule ran and caught the floating version
+        Assert.Contains("checking the committed rules", log.ToString());
+        Assert.Contains("no AdrRulesStore is wired", log.ToString());
+    }
+
+    [Fact]
+    public void Gate_Logs_The_Findings_Source_It_Fetched()
+    {
+        Write("src/App.csproj", "<Project><PackageReference Version=\"1.0.0\" /></Project>");
+        var handler = new RulesetHandler();
+        using var http = new HttpClient(handler);
+        var build = new ConfigurableBuild(_options, new FindingsAdrRulesClient(http), "https://findings.example", TestSecrets.Key("prj_x"));
+        var log = new StringWriter();
+
+        Assert.True(ConformanceGate.Run(build, log).Passed);
+
+        Assert.Contains("checking the active rule-set fetched from https://findings.example/projects/self/adr-ruleset (1 rule(s), HTTP 200)", log.ToString());
+    }
+
+    private sealed class RulesetHandler : HttpMessageHandler
+    {
+        private static readonly string Body = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            rules = new[]
+            {
+                new
+                {
+                    adrRef = "0002", ruleId = "0002-r1", intent = "no floating", method = "deterministic",
+                    checkSpec = System.Text.Json.JsonSerializer.Serialize(new { forbiddenPattern = "Version=\"\\*\"", scope = new[] { "**/*.csproj" } }),
+                },
+            },
+        });
+        protected override HttpResponseMessage Send(HttpRequestMessage request, CancellationToken cancellationToken)
+            => new(HttpStatusCode.OK) { Content = new StringContent(Body) };
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.FromResult(Send(request, cancellationToken));
+    }
 }

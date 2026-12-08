@@ -48,6 +48,13 @@ public static class ConformanceRunner
     public const string RulesMissingRuleId = "rules-missing";
 
     /// <summary>
+    /// The <see cref="ConformanceResult.RuleId"/> of the run-level <c>unknown</c> recorded when an
+    /// <c>AdrRulesStore</c> is wired without its findings endpoint or token: the configured source could not be
+    /// read, and the committed rules are deliberately not used in its place.
+    /// </summary>
+    public const string FindingsMisconfiguredRuleId = "findings-misconfigured";
+
+    /// <summary>
     /// Check code against the committed rules. Read-only; emits <c>conformance.evaluated</c> for every verdict.
     /// A run with nothing to check (no ADRs, or ADRs with no rules) is a run-level <c>unknown</c>
     /// (<see cref="RunLevelAdrRef"/> / <see cref="RulesMissingRuleId"/>), which blocks when enforcing — never a vacuous pass.
@@ -140,6 +147,13 @@ public static class ConformanceRunner
 
         return Finish(results, options);
     }
+
+    /// <summary>A run that could not read its configured rule source: one run-level <c>unknown</c>, blocking when enforcing.</summary>
+    internal static ConformanceRunResult Misconfigured(string reason, ConformanceOptions options)
+        => Finish(new List<ConformanceResult>
+        {
+            Meta(RunLevelAdrRef, FindingsMisconfiguredRuleId, ConformanceVerdict.Unknown, reason, options),
+        }, options);
 
     private static string EmptyFetchReason(AdrRulesetFetch fetch)
     {

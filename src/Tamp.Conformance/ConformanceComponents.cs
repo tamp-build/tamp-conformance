@@ -18,9 +18,10 @@ public interface IHazConformance
     ISemanticEvaluator? SemanticEvaluator => null;
 
     /// <summary>
-    /// Optional adr-rules store. When set together with <see cref="FindingsEndpoint"/> + <see cref="FindingsIngestSecret"/>,
-    /// <see cref="ICheckAdrConformance"/> fetches the <b>authoritative</b> active rule-set from tamp-findings (ADR 0003)
-    /// and checks against it, instead of the committed local rules. Null → the local committed rules are used (standalone/offline).
+    /// Optional adr-rules store. When set, <see cref="ICheckAdrConformance"/> fetches the <b>authoritative</b> active
+    /// rule-set from tamp-findings (ADR 0003) and checks against it, instead of the committed local rules; it then
+    /// also needs <see cref="FindingsEndpoint"/> and <see cref="FindingsIngestSecret"/>, and a missing one is a
+    /// blocking configuration error, not a fallback. Null → the local committed rules are used (standalone/offline).
     /// </summary>
     IAdrRulesStore? AdrRulesStore => null;
 
@@ -64,9 +65,10 @@ public interface IAdrRules : IHazConformance
 
 /// <summary>
 /// The <c>CheckAdrConformance</c> target — verify code against the rules. <b>Read-only</b>: never writes.
-/// When a findings store + endpoint + token are wired (<see cref="IHazConformance.AdrRulesStore"/>), it fetches
-/// the <b>authoritative</b> active rule-set from tamp-findings (ADR 0003) and checks against it; otherwise it
-/// falls back to the committed local rules (and their staleness gate). Routes semantic rules to the evaluator
+/// When a findings store is wired (<see cref="IHazConformance.AdrRulesStore"/>), it fetches the <b>authoritative</b>
+/// active rule-set from tamp-findings (ADR 0003) and checks against it; a store without its endpoint or token is a
+/// configuration error, not a fallback. With no store it checks the committed local rules (and their staleness
+/// gate). It logs which source it used. Routes semantic rules to the evaluator
 /// when configured, and throws (failing the build) when enforcing and any verdict is not <c>pass</c> — including
 /// a run with no rules to check (a findings 404, an empty fetched set, or no ADRs), which is an <c>unknown</c>, not a pass.
 /// </summary>
@@ -80,26 +82,61 @@ public interface ICheckAdrConformance : IHazConformance
 /// <summary>The body of <see cref="ICheckAdrConformance.CheckAdrConformance"/>, kept separate so it can be tested without a build.</summary>
 internal static class ConformanceGate
 {
-    internal static ConformanceRunResult Run(IHazConformance build)
+    /// <summary>
+    /// Pick the rule source, run the check, and throw when it does not pass. The source is decided by
+    /// <see cref="IHazConformance.AdrRulesStore"/> alone: no store means the committed local rules; a store means
+    /// tamp-findings, and a store without its endpoint or token is a configuration error (a run-level
+    /// <c>unknown</c>), never a quiet switch to the local rules. <paramref name="log"/> (default stdout, which the
+    /// build captures) always says which source was used.
+    /// </summary>
+    internal static ConformanceRunResult Run(IHazConformance build, TextWriter? log = null)
     {
+        log ??= Console.Out;
+        var options = build.ConformanceOptions;
         var store = build.AdrRulesStore;
-        var endpoint = build.FindingsEndpoint;
-        var token = build.FindingsIngestSecret;
+        ConformanceRunResult result;
 
-        // The integrated (fetch-from-findings) path runs only when it is fully configured.
-        var result = store is not null && !string.IsNullOrWhiteSpace(endpoint) && token is not null
-            ? ConformanceRunner.CheckFetched(store.FetchRuleset(endpoint, token), build.ConformanceOptions, build.SemanticEvaluator)
-            : ConformanceRunner.Check(build.ConformanceOptions, build.SemanticEvaluator);
+        if (store is null)
+        {
+            log.WriteLine($"ADR conformance: checking the committed rules under {options.ResolvedRulesDir.Value} (no AdrRulesStore is wired).");
+            result = ConformanceRunner.Check(options, build.SemanticEvaluator);
+        }
+        else
+        {
+            var endpoint = build.FindingsEndpoint;
+            var token = build.FindingsIngestSecret;
+            if (string.IsNullOrWhiteSpace(endpoint) || token is null)
+            {
+                var missing = (string.IsNullOrWhiteSpace(endpoint), token is null) switch
+                {
+                    (true, true) => "FindingsEndpoint and FindingsIngestSecret",
+                    (true, false) => "FindingsEndpoint",
+                    _ => "FindingsIngestSecret",
+                };
+                var reason =
+                    $"An AdrRulesStore is wired but {missing} is not set, so the rule-set in tamp-findings could not be fetched " +
+                    "and nothing was checked. The committed local rules were not used in its place. " +
+                    $"Set {missing}, or remove the AdrRulesStore to check the committed rules.";
+                log.WriteLine("ADR conformance: " + reason);
+                result = ConformanceRunner.Misconfigured(reason, options);
+            }
+            else
+            {
+                var fetch = store.FetchRuleset(endpoint, token);
+                var status = fetch.StatusCode is { } code ? $", HTTP {code}" : "";
+                log.WriteLine($"ADR conformance: checking the active rule-set fetched from {fetch.Source ?? endpoint} ({fetch.Rules.Count} rule(s){status}).");
+                result = ConformanceRunner.CheckFetched(fetch, options, build.SemanticEvaluator);
+            }
+        }
 
         if (!result.Passed)
         {
-            // A run with nothing to check says why in the exception too, not only in its event.
-            var empty = result.Results.FirstOrDefault(r =>
-                r.AdrRef == ConformanceRunner.RunLevelAdrRef && r.RuleId == ConformanceRunner.RulesMissingRuleId);
+            // A run-level verdict (nothing checked, or a misconfigured source) says why in the exception too.
+            var runLevel = result.Results.FirstOrDefault(r => r.AdrRef == ConformanceRunner.RunLevelAdrRef);
             throw new InvalidOperationException(
                 $"ADR conformance failed: {result.Fails} fail, {result.Unknowns} unknown, {result.Errors} error " +
                 $"({result.Results.Count(r => r.Blocks)} blocking). " +
-                (empty is null ? "" : empty.CodeEvidence + " ") +
+                (runLevel is null ? "" : runLevel.CodeEvidence + " ") +
                 "See the conformance.evaluated events for detail.");
         }
         return result;

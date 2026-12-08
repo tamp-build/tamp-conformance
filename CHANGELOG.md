@@ -12,6 +12,8 @@ The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/
 
   **If your enforcing gate passed only because it checked nothing, it now fails.** That includes a repo whose ADRs all have empty rule-sets. Run advisory (`Enforcing = false`) until there are rules.
 
+- **A half-configured findings setup is a configuration error, not a silent switch to the local rules** ([#34](https://github.com/tamp-build/tamp-conformance/issues/34)). `CheckAdrConformance` used the findings rule-set only when the store, endpoint and token were all set, and otherwise checked the committed local rules without a word, so a CI secret missing from a fork PR checked the build against whatever rules happened to be committed. The source is now decided by `AdrRulesStore` alone. With no store, the committed rules are checked. With a store but no `FindingsEndpoint` or `FindingsIngestSecret`, the run records one `unknown` with ADR ref `*` and rule id `findings-misconfigured` (`ConformanceRunner.FindingsMisconfiguredRuleId`) naming what is missing. It blocks when enforcing and is reported, without blocking, when advisory. The target now logs which rule source it used every time.
+
 - **Semantic verdicts are emitted with `Provenance.ModelId`** ([#31](https://github.com/tamp-build/tamp-conformance/issues/31)). The runner never set it, so a `conformance.evaluated` event could not say which model made the call. `LlmSemanticEvaluator` now stamps the model's `IChatCompletion.ModelId` on every result (new `ConformanceResult.ModelId`), `ISemanticEvaluator` gains a defaulted `ModelId` the runner falls back on, and `Provenance.ModelId` is set for `semantic` and `verify` verdicts only. Deterministic and meta verdicts leave it null.
 
 ### Security

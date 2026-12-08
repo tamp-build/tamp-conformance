@@ -111,7 +111,11 @@ schema-valid, runnable rules — sparse and slow, but a reasonable **air-gapped 
 Generation writes rules to the working tree as a review artifact, then **pushes** them to findings
 (`POST /projects/self/adr-rules`); the gate **fetches** the active set back (`GET /projects/self/adr-ruleset`)
 and runs against it (`ConformanceRunner.CheckFetched`). A 404 or an empty set is not a pass: it is the
-run-level `unknown` described under [the four-valued verdict](#the-four-valued-verdict). Each rule carries the `sourceSha` of the ADR it came
+run-level `unknown` described under [the four-valued verdict](#the-four-valued-verdict). In a build,
+`CheckAdrConformance` uses findings whenever an `AdrRulesStore` is wired, and the committed rules only when none is.
+A store without its `FindingsEndpoint` or `FindingsIngestSecret` is a configuration error (a run-level `unknown`,
+rule id `findings-misconfigured`, naming what is missing), never a quiet switch to the committed rules, and the
+target logs which rule source it used. Each rule carries the `sourceSha` of the ADR it came
 from, so the staleness discipline still holds — an ADR that changed without its rules being regenerated fails
 closed, closing the loophole where an edited decision silently stops being enforced.
 
