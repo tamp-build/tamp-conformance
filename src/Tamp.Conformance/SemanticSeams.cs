@@ -14,6 +14,13 @@ public interface ISemanticEvaluator
 {
     /// <summary>Evaluate one semantic rule against the in-scope files, returning a four-valued verdict with a structured reason.</summary>
     ConformanceResult Evaluate(AdrRuleSet set, AdrRule rule, IReadOnlyList<AbsolutePath> inScopeFiles);
+
+    /// <summary>
+    /// The model behind this evaluator (e.g. <see cref="IChatCompletion.ModelId"/>), frozen into each semantic
+    /// verdict's <c>Provenance.ModelId</c>. The runner uses it when <see cref="Evaluate"/> returns a result
+    /// without its own <see cref="ConformanceResult.ModelId"/>. Defaults to null so existing evaluators keep compiling.
+    /// </summary>
+    string? ModelId => null;
 }
 
 /// <summary>

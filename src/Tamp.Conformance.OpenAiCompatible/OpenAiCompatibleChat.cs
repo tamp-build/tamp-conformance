@@ -13,14 +13,16 @@ namespace Tamp.Conformance.OpenAiCompatible;
 /// Ollama). It posts a clean, standard <c>/chat/completions</c> body (no provider-specific extras such
 /// as <c>cache_control</c>, which some endpoints reject) and reads <c>choices[0].message.content</c>,
 /// tolerating an extra <c>reasoning_content</c> sibling (Poolside enables thinking by default). Auth is
-/// configurable: <c>Authorization: Bearer …</c> by default, or a raw <c>api-key</c> header for Azure.
+/// configurable: <c>Authorization: Bearer …</c> by default, or a raw <c>api-key</c> header for Azure. The key is a
+/// <see cref="Secret"/> (core ADR 0005), revealed only into that header.
 /// </summary>
 public sealed class OpenAiCompatibleChat : IChatCompletion, IDisposable
 {
     private const string DefaultEndpoint = "https://api.openai.com/v1";
+    private const string KeyName = "CONFORMANCE_MODEL_API_KEY";
 
     private readonly HttpClient _http;
-    private readonly string _apiKey;
+    private readonly Secret _apiKey;
     private readonly ModelConfig _config;
     private readonly string _authHeader;
     private readonly string _authPrefix;
@@ -32,19 +34,33 @@ public sealed class OpenAiCompatibleChat : IChatCompletion, IDisposable
     /// for provenance (e.g. <c>openai</c>, <c>poolside</c>, <c>azure</c>).
     /// </summary>
     public OpenAiCompatibleChat(
-        string apiKey,
+        Secret apiKey,
         ModelConfig config,
         HttpClient? http = null,
         string authHeader = "Authorization",
         string authPrefix = "Bearer ",
         string providerLabel = "openai")
     {
+        ArgumentNullException.ThrowIfNull(apiKey);
         _apiKey = apiKey;
         _config = config;
         _http = http ?? new HttpClient();
         _authHeader = authHeader;
         _authPrefix = authPrefix;
         _providerLabel = providerLabel;
+    }
+
+    /// <summary>Create a client from a plain-string key. Superseded by the <see cref="Secret"/> overload.</summary>
+    [Obsolete("Pass the API key as a Tamp.Secret (core ADR 0005) so it stays redacted. This string overload will be removed in a future minor version.")]
+    public OpenAiCompatibleChat(
+        string apiKey,
+        ModelConfig config,
+        HttpClient? http = null,
+        string authHeader = "Authorization",
+        string authPrefix = "Bearer ",
+        string providerLabel = "openai")
+        : this(new Secret(KeyName, apiKey), config, http, authHeader, authPrefix, providerLabel)
+    {
     }
 
     public string ModelId => $"{_providerLabel}/{_config.ModelId}";
@@ -70,7 +86,10 @@ public sealed class OpenAiCompatibleChat : IChatCompletion, IDisposable
         {
             Content = new StringContent(body, Encoding.UTF8, "application/json"),
         };
-        req.Headers.TryAddWithoutValidation(_authHeader, $"{_authPrefix}{_apiKey}");
+        // The one place the key leaves its Secret: the auth header.
+#pragma warning disable TAMP004
+        req.Headers.TryAddWithoutValidation(_authHeader, _authPrefix + _apiKey.Reveal());
+#pragma warning restore TAMP004
         req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
 
         using var resp = _http.Send(req);
@@ -96,12 +115,17 @@ public sealed class OpenAiCompatibleChat : IChatCompletion, IDisposable
                   ?? Environment.GetEnvironmentVariable("OPENAI_API_KEY");
         if (string.IsNullOrEmpty(key))
             throw new InvalidOperationException("No API key: set CONFORMANCE_MODEL_API_KEY or OPENAI_API_KEY.");
-        return new OpenAiCompatibleChat(key, config, authHeader: authHeader, authPrefix: authPrefix, providerLabel: providerLabel);
+        return new OpenAiCompatibleChat(new Secret(KeyName, key), config, authHeader: authHeader, authPrefix: authPrefix, providerLabel: providerLabel);
     }
 
     /// <summary>Convenience for Poolside: sets the hosted endpoint default and <c>poolside</c> label. Pass an in-VPC endpoint via <paramref name="config"/> for air-gapped use.</summary>
-    public static OpenAiCompatibleChat ForPoolside(string apiKey, ModelConfig config, HttpClient? http = null)
+    public static OpenAiCompatibleChat ForPoolside(Secret apiKey, ModelConfig config, HttpClient? http = null)
         => new(apiKey, config with { Endpoint = config.Endpoint ?? "https://inference.poolside.ai/v1" }, http, providerLabel: "poolside");
+
+    /// <summary>Poolside from a plain-string key. Superseded by the <see cref="Secret"/> overload.</summary>
+    [Obsolete("Pass the API key as a Tamp.Secret (core ADR 0005) so it stays redacted. This string overload will be removed in a future minor version.")]
+    public static OpenAiCompatibleChat ForPoolside(string apiKey, ModelConfig config, HttpClient? http = null)
+        => ForPoolside(new Secret("POOLSIDE_API_KEY", apiKey), config, http);
 
     public void Dispose() => _http.Dispose();
 

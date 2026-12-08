@@ -19,8 +19,55 @@ public interface IAdrRulesStore
     /// <summary>POST a whole generation. Returns findings' {upserted, retired, active} counts.</summary>
     AdrRulesPushResult PushGeneration(string endpoint, string ingestToken, string extractionModelId, IReadOnlyList<AdrRuleWithRef> rules);
 
-    /// <summary>GET the active (non-retired) rule-set to run.</summary>
+    /// <summary>GET the active (non-retired) rule-set to run. An HTTP store returns an empty list on 404; use <see cref="FetchRuleset"/> to learn that it happened.</summary>
     IReadOnlyList<AdrRuleWithRef> FetchActive(string endpoint, string ingestToken);
+
+    /// <summary>
+    /// <see cref="PushGeneration(string, string, string, IReadOnlyList{AdrRuleWithRef})"/> with the ingest token as a
+    /// <see cref="Secret"/> (core ADR 0005). The default implementation reveals it to the string member, so existing stores
+    /// keep working; <see cref="FindingsAdrRulesClient"/> overrides it and reveals the token only into the request header.
+    /// </summary>
+    AdrRulesPushResult PushGeneration(string endpoint, Secret ingestToken, string extractionModelId, IReadOnlyList<AdrRuleWithRef> rules)
+    {
+        ArgumentNullException.ThrowIfNull(ingestToken);
+        // Bridge for stores written against the string member; FindingsAdrRulesClient overrides this.
+#pragma warning disable TAMP004
+        return PushGeneration(endpoint, ingestToken.Reveal(), extractionModelId, rules);
+#pragma warning restore TAMP004
+    }
+
+    /// <summary>
+    /// Fetch the active rule-set and report how the fetch went: the rules plus the URL fetched and the HTTP status,
+    /// so a caller can tell "no rules because findings answered 404" from a real, populated set
+    /// (<see cref="ConformanceRunner.CheckFetched(AdrRulesetFetch, ConformanceOptions, ISemanticEvaluator?)"/> turns an
+    /// empty fetch into a blocking <c>unknown</c>). The default implementation wraps
+    /// <see cref="FetchActive(string, string)"/> and reports no status; <see cref="FindingsAdrRulesClient"/> overrides it.
+    /// </summary>
+    AdrRulesetFetch FetchRuleset(string endpoint, Secret ingestToken)
+    {
+        ArgumentNullException.ThrowIfNull(ingestToken);
+        // Bridge for stores written against the string member; FindingsAdrRulesClient overrides this.
+#pragma warning disable TAMP004
+        return new AdrRulesetFetch { Rules = FetchActive(endpoint, ingestToken.Reveal()), Source = endpoint };
+#pragma warning restore TAMP004
+    }
+}
+
+/// <summary>
+/// The outcome of fetching the active rule-set (<see cref="IAdrRulesStore.FetchRuleset"/>): the rules, and where they
+/// came from. An empty <see cref="Rules"/> with <see cref="StatusCode"/> 404 means findings had no rule-set for the
+/// token's project, which the gate reports as a blocking <c>unknown</c> rather than a pass.
+/// </summary>
+public sealed record AdrRulesetFetch
+{
+    /// <summary>The active rules. Empty when findings answered 404 or holds no active rules.</summary>
+    public required IReadOnlyList<AdrRuleWithRef> Rules { get; init; }
+
+    /// <summary>The URL (or store description) the rules were fetched from; never carries the token. Null when unknown.</summary>
+    public string? Source { get; init; }
+
+    /// <summary>The HTTP status findings answered with, or null when the store did not report one.</summary>
+    public int? StatusCode { get; init; }
 }
 
 /// <summary>An <see cref="AdrRule"/> paired with its ADR ref (findings serves a flat list keyed by (adrRef, ruleId)).</summary>
@@ -62,11 +109,16 @@ public sealed class FindingsAdrRulesClient : IAdrRulesStore, IDisposable
 {
     private const string PushPath = "/projects/self/adr-rules";
     private const string FetchPath = "/projects/self/adr-ruleset";
+    private const string TokenName = "FindingsIngestToken";
     private readonly HttpClient _http;
 
     public FindingsAdrRulesClient(HttpClient? http = null) => _http = http ?? new HttpClient();
 
     public AdrRulesPushResult PushGeneration(string endpoint, string ingestToken, string extractionModelId, IReadOnlyList<AdrRuleWithRef> rules)
+        => PushGeneration(endpoint, new Secret(TokenName, ingestToken), extractionModelId, rules);
+
+    /// <inheritdoc cref="IAdrRulesStore.PushGeneration(string, Secret, string, IReadOnlyList{AdrRuleWithRef})"/>
+    public AdrRulesPushResult PushGeneration(string endpoint, Secret ingestToken, string extractionModelId, IReadOnlyList<AdrRuleWithRef> rules)
     {
         var wire = rules.Select(RuleWire.ToWire).ToList();
         var body = JsonSerializer.Serialize(new Generation
@@ -83,24 +135,39 @@ public sealed class FindingsAdrRulesClient : IAdrRulesStore, IDisposable
         return JsonSerializer.Deserialize<AdrRulesPushResult>(payload, JsonOpts) ?? new AdrRulesPushResult();
     }
 
+    /// <summary>GET the active rule-set. Returns an empty list on 404; <see cref="FetchRuleset"/> also reports the status.</summary>
     public IReadOnlyList<AdrRuleWithRef> FetchActive(string endpoint, string ingestToken)
+        => FetchRuleset(endpoint, new Secret(TokenName, ingestToken)).Rules;
+
+    /// <inheritdoc cref="IAdrRulesStore.FetchRuleset"/>
+    public AdrRulesetFetch FetchRuleset(string endpoint, Secret ingestToken)
     {
-        using var resp = Send(HttpMethod.Get, endpoint.TrimEnd('/') + FetchPath, ingestToken, body: null);
+        var url = endpoint.TrimEnd('/') + FetchPath;
+        using var resp = Send(HttpMethod.Get, url, ingestToken, body: null);
         if (resp.StatusCode == HttpStatusCode.NotFound)
-            return Array.Empty<AdrRuleWithRef>();
+            return new AdrRulesetFetch { Rules = Array.Empty<AdrRuleWithRef>(), Source = url, StatusCode = (int)resp.StatusCode };
         var payload = ReadBody(resp);
         if (!resp.IsSuccessStatusCode)
             throw new HttpRequestException($"tamp-findings adr-ruleset fetch {(int)resp.StatusCode}: {payload}");
 
         var parsed = JsonSerializer.Deserialize<RulesetResponse>(payload, JsonOpts)
                      ?? throw new FormatException("adr-ruleset returned no parseable body.");
-        return (parsed.Rules ?? Array.Empty<WireRule>()).Select(RuleWire.FromWire).ToList();
+        return new AdrRulesetFetch
+        {
+            Rules = (parsed.Rules ?? Array.Empty<WireRule>()).Select(RuleWire.FromWire).ToList(),
+            Source = url,
+            StatusCode = (int)resp.StatusCode,
+        };
     }
 
-    private HttpResponseMessage Send(HttpMethod method, string url, string token, string? body)
+    private HttpResponseMessage Send(HttpMethod method, string url, Secret token, string? body)
     {
+        ArgumentNullException.ThrowIfNull(token);
         var req = new HttpRequestMessage(method, url);
-        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        // The one place the ingest token leaves its Secret: the Authorization header of the request.
+#pragma warning disable TAMP004
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Reveal());
+#pragma warning restore TAMP004
         req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         if (body is not null)
             req.Content = new StringContent(body, Encoding.UTF8, "application/json");

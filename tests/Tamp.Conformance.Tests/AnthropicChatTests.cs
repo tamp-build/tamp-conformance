@@ -38,7 +38,7 @@ public sealed class AnthropicChatTests
     {
         var handler = new CapturingHandler("""{"content":[{"type":"text","text":"hello "},{"type":"text","text":"world"}]}""");
         using var http = new HttpClient(handler);
-        var chat = new AnthropicChat("sk-test-key", new ModelConfig { ModelId = "claude-opus-4-8", Endpoint = "https://gw.example.com/" }, http);
+        var chat = new AnthropicChat(TestSecrets.Key("sk-test-key"), new ModelConfig { ModelId = "claude-opus-4-8", Endpoint = "https://gw.example.com/" }, http);
 
         var text = chat.Complete("sys", "usr");
 
@@ -57,7 +57,7 @@ public sealed class AnthropicChatTests
         // stop_reason "max_tokens" means the (likely-JSON) output is cut off — surface it, don't hand back broken text.
         var handler = new CapturingHandler("""{"content":[{"type":"text","text":"{\"rules\":[{\"id\":\"r1\""}],"stop_reason":"max_tokens"}""");
         using var http = new HttpClient(handler);
-        var chat = new AnthropicChat("k", new ModelConfig { ModelId = "claude-sonnet-5", MaxTokens = 4096 }, http);
+        var chat = new AnthropicChat(TestSecrets.Key("k"), new ModelConfig { ModelId = "claude-sonnet-5", MaxTokens = 4096 }, http);
 
         var ex = Assert.Throws<FormatException>(() => chat.Complete("s", "u"));
         Assert.Contains("truncated", ex.Message, StringComparison.OrdinalIgnoreCase);
@@ -69,9 +69,26 @@ public sealed class AnthropicChatTests
     {
         var handler = new CapturingHandler("""{"type":"error","error":{"message":"credit balance too low"}}""", HttpStatusCode.BadRequest);
         using var http = new HttpClient(handler);
-        var chat = new AnthropicChat("k", new ModelConfig { ModelId = "claude-opus-4-8" }, http);
+        var chat = new AnthropicChat(TestSecrets.Key("k"), new ModelConfig { ModelId = "claude-opus-4-8" }, http);
 
         var ex = Assert.Throws<HttpRequestException>(() => chat.Complete("s", "u"));
         Assert.Contains("credit balance too low", ex.Message);
     }
+
+    [Fact]
+    public void Obsolete_String_Key_Overload_Still_Sends_The_Key()
+    {
+        var handler = new CapturingHandler("""{"content":[{"type":"text","text":"ok"}]}""");
+        using var http = new HttpClient(handler);
+#pragma warning disable CS0618 // the soft-landing overload under test
+        var chat = new AnthropicChat("sk-legacy", new ModelConfig { ModelId = "claude-opus-4-8" }, http);
+#pragma warning restore CS0618
+
+        Assert.Equal("ok", chat.Complete("s", "u"));
+        Assert.Equal("sk-legacy", handler.ApiKey);
+    }
+
+    [Fact]
+    public void A_Null_Key_Is_Rejected()
+        => Assert.Throws<ArgumentNullException>(() => new AnthropicChat((Secret)null!, new ModelConfig { ModelId = "m" }));
 }

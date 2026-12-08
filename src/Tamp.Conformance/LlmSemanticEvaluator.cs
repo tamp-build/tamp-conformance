@@ -27,6 +27,9 @@ public sealed class LlmSemanticEvaluator : ISemanticEvaluator
         _verify = verify;
     }
 
+    /// <summary>The wrapped model's <see cref="IChatCompletion.ModelId"/>; stamped on every result this evaluator returns.</summary>
+    public string ModelId => _model.ModelId;
+
     private const string EvalSystem = """
         You check whether code honors ONE architectural rule from an ADR.
         Read the rule claim and the provided files, then respond with ONLY JSON:
@@ -63,6 +66,7 @@ public sealed class LlmSemanticEvaluator : ISemanticEvaluator
             ZtFunction = rule.ZtFunction,
             ZtStage = rule.ZtStage,
             MandateId = rule.MandateId,
+            ModelId = _model.ModelId,
         };
 
         if (inScopeFiles.Count == 0)

@@ -31,7 +31,7 @@ public sealed class TokenUsageTests
     public void Anthropic_Surfaces_Input_Output_And_Cache_Tokens()
     {
         using var http = Http("""{"content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":1200,"output_tokens":340,"cache_read_input_tokens":800,"cache_creation_input_tokens":50}}""");
-        var chat = new AnthropicChat("k", new ModelConfig { ModelId = "claude-opus-4-8" }, http);
+        var chat = new AnthropicChat(TestSecrets.Key("k"), new ModelConfig { ModelId = "claude-opus-4-8" }, http);
         var r = chat.CompleteWithUsage("s", "u");
         Assert.Equal("ok", r.Text);
         Assert.Equal(1200, r.Usage.InputTokens);
@@ -45,7 +45,7 @@ public sealed class TokenUsageTests
     public void OpenAiCompatible_Surfaces_Prompt_And_Completion_Tokens()
     {
         using var http = Http("""{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":90,"completion_tokens":12,"total_tokens":102}}""");
-        var chat = new OpenAiCompatibleChat("k", new ModelConfig { ModelId = "gpt-x" }, http);
+        var chat = new OpenAiCompatibleChat(TestSecrets.Key("k"), new ModelConfig { ModelId = "gpt-x" }, http);
         var r = chat.CompleteWithUsage("s", "u");
         Assert.Equal(90, r.Usage.InputTokens);
         Assert.Equal(12, r.Usage.OutputTokens);
@@ -56,7 +56,7 @@ public sealed class TokenUsageTests
     {
         using var http = Http("""{"content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":77,"output_tokens":8}}""");
         var chat = new BedrockChat(
-            new AwsSigV4.Credentials { AccessKeyId = "a", SecretAccessKey = "b", Region = "us-east-1" },
+            new AwsSigV4.Credentials { AccessKeyId = "a", SecretKey = TestSecrets.Key("b"), Region = "us-east-1" },
             new ModelConfig { ModelId = "anthropic.claude-3-5-sonnet-20240620-v1:0" }, http);
         var r = chat.CompleteWithUsage("s", "u");
         Assert.Equal(77, r.Usage.InputTokens);
@@ -67,7 +67,7 @@ public sealed class TokenUsageTests
     public void Missing_Usage_Yields_None_Not_An_Error()
     {
         using var http = Http("""{"choices":[{"message":{"content":"ok"}}]}""");
-        var chat = new OpenAiCompatibleChat("k", new ModelConfig { ModelId = "gpt-x" }, http);
+        var chat = new OpenAiCompatibleChat(TestSecrets.Key("k"), new ModelConfig { ModelId = "gpt-x" }, http);
         Assert.Equal(ModelUsage.None, chat.CompleteWithUsage("s", "u").Usage);
     }
 

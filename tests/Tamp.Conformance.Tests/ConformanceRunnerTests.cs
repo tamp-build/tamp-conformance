@@ -1,4 +1,6 @@
 using System.IO;
+using System.Net;
+using System.Net.Http;
 using Tamp;
 using Xunit;
 
@@ -38,12 +40,51 @@ public sealed class ConformanceRunnerTests : IDisposable
     private sealed class FakeSemantic : ISemanticEvaluator
     {
         private readonly string _verdict;
-        public FakeSemantic(string verdict) => _verdict = verdict;
+        private readonly string? _resultModelId;
+        public FakeSemantic(string verdict, string? modelId = null, string? resultModelId = null)
+        {
+            _verdict = verdict;
+            ModelId = modelId;
+            _resultModelId = resultModelId;
+        }
+        public string? ModelId { get; }
         public ConformanceResult Evaluate(AdrRuleSet set, AdrRule rule, IReadOnlyList<AbsolutePath> inScopeFiles) => new()
         {
             AdrRef = set.Adr, RuleId = rule.Id, Verdict = _verdict, Method = ConformanceMethod.Semantic, Blocks = _verdict != ConformanceVerdict.Pass,
+            ModelId = _resultModelId,
         };
     }
+
+    private sealed class CapturingSink : IBuildEventSink
+    {
+        public readonly List<BuildEvent> Events = new();
+        public void Emit(BuildEvent e) { lock (Events) Events.Add(e); }
+    }
+
+    /// <summary>Run <paramref name="body"/> as a target so BuildEvents emits for real, and return the conformance payloads.</summary>
+    private static List<ConformanceEvaluatedPayload> EmittedConformance(Action body)
+    {
+        var sink = new CapturingSink();
+        var graph = new TargetGraph(new Dictionary<string, TargetSpec>
+        {
+            ["Check"] = new() { Name = "Check", Actions = new[] { body } },
+        });
+        new Executor(graph, output: TextWriter.Null, eventSink: sink).Run("Check");
+        return sink.Events
+            .Where(e => e.Type == BuildEventTypes.ConformanceEvaluated)
+            .Select(e => (ConformanceEvaluatedPayload)e.Payload)
+            .ToList();
+    }
+
+    private static AdrRuleWithRef SemanticRule(string adr = "0001") => new()
+    {
+        AdrRef = adr, Rule = new AdrRule { Id = $"{adr}-s1", Claim = "native UI only", Kind = RuleKind.Semantic, Scope = new[] { "**/*.cs" } },
+    };
+
+    private static AdrRuleWithRef DeterministicRule(string adr = "0002") => new()
+    {
+        AdrRef = adr, Rule = new AdrRule { Id = $"{adr}-r1", Claim = "no floating", ForbiddenPattern = "Version=\"\\*\"", Scope = new[] { "**/*.csproj" } },
+    };
 
     [Fact]
     public void GenerateRules_Writes_A_RuleSet_Per_Adr_Into_The_Working_Tree()
@@ -172,5 +213,246 @@ public sealed class ConformanceRunnerTests : IDisposable
 
         Assert.Contains(ConformanceRunner.Check(_options).Results, r => r.RuleId == "0001-r1" && r.Verdict == ConformanceVerdict.Unknown);
         Assert.True(ConformanceRunner.Check(_options, new FakeSemantic(ConformanceVerdict.Pass)).Passed);
+    }
+
+    // ---- #30: a run with nothing to check is never a vacuous pass ----
+
+    private static AdrRulesetFetch NotFound(string url = "https://findings.example/projects/self/adr-ruleset")
+        => new() { Rules = Array.Empty<AdrRuleWithRef>(), Source = url, StatusCode = 404 };
+
+    [Fact]
+    public void CheckFetched_A_404_Fails_When_Enforcing_With_An_Unknown_Naming_Endpoint_And_Status()
+    {
+        var result = ConformanceRunner.CheckFetched(NotFound(), _options);
+
+        Assert.False(result.Passed);
+        var meta = Assert.Single(result.Results);
+        Assert.Equal(ConformanceRunner.RunLevelAdrRef, meta.AdrRef);
+        Assert.Equal(ConformanceRunner.RulesMissingRuleId, meta.RuleId);
+        Assert.Equal(ConformanceVerdict.Unknown, meta.Verdict);
+        Assert.True(meta.Blocks);
+        Assert.Contains("https://findings.example/projects/self/adr-ruleset", meta.CodeEvidence);
+        Assert.Contains("404", meta.CodeEvidence);
+    }
+
+    [Fact]
+    public void CheckFetched_A_404_Reports_But_Passes_When_Advisory()
+    {
+        var result = ConformanceRunner.CheckFetched(NotFound(), _options with { Enforcing = false });
+
+        Assert.True(result.Passed);                       // advisory: reported, never blocks
+        Assert.Equal(1, result.Unknowns);                 // ...but the empty fetch is on the record
+        Assert.False(Assert.Single(result.Results).Blocks);
+    }
+
+    [Fact]
+    public void CheckFetched_An_Empty_200_Ruleset_Fails_When_Enforcing()
+    {
+        var fetch = new AdrRulesetFetch { Rules = Array.Empty<AdrRuleWithRef>(), Source = "https://f/projects/self/adr-ruleset", StatusCode = 200 };
+
+        var result = ConformanceRunner.CheckFetched(fetch, _options);
+
+        Assert.False(result.Passed);
+        Assert.Contains("HTTP 200", Assert.Single(result.Results).CodeEvidence);
+    }
+
+    [Fact]
+    public void CheckFetched_An_Empty_List_Fails_When_Enforcing()
+    {
+        // The list overload has no status to report, but an empty set still isn't a pass.
+        var result = ConformanceRunner.CheckFetched(Array.Empty<AdrRuleWithRef>(), _options);
+
+        Assert.False(result.Passed);
+        Assert.Equal(ConformanceRunner.RulesMissingRuleId, Assert.Single(result.Results).RuleId);
+    }
+
+    [Fact]
+    public void Check_With_No_Adrs_Fails_When_Enforcing_And_Passes_When_Advisory()
+    {
+        var enforcing = ConformanceRunner.Check(_options);
+        var advisory = ConformanceRunner.Check(_options with { Enforcing = false });
+
+        Assert.False(enforcing.Passed);
+        var meta = Assert.Single(enforcing.Results);
+        Assert.Equal(ConformanceRunner.RunLevelAdrRef, meta.AdrRef);
+        Assert.Equal(ConformanceVerdict.Unknown, meta.Verdict);
+        Assert.Contains("No ADRs found", meta.CodeEvidence);
+        Assert.True(advisory.Passed);
+        Assert.Equal(1, advisory.Unknowns);
+    }
+
+    [Fact]
+    public void Check_With_Adrs_But_No_Rules_Fails_When_Enforcing()
+    {
+        var adr = Write("docs/adr/0001-process.md", "# ADR 0001\na process decision with nothing to check.\n");
+        RuleLoader.Save(new AdrRuleSet { Adr = "0001", SourceSha = adr.Sha256(), Rules = Array.Empty<AdrRule>() },
+            RuleStore.RulesPath(_options.ResolvedRulesDir, "0001"));
+
+        var result = ConformanceRunner.Check(_options);
+
+        Assert.False(result.Passed);
+        Assert.Contains("have no rules to check", Assert.Single(result.Results).CodeEvidence);
+    }
+
+    [Fact]
+    public void Gate_Throws_Naming_The_Endpoint_When_Findings_Answers_404()
+    {
+        var build = new FakeBuild(_options, new LegacyStore(rules: null));
+
+        var ex = Assert.Throws<InvalidOperationException>(() => ConformanceGate.Run(build));
+
+        Assert.Contains("1 unknown", ex.Message);
+        Assert.Contains("https://findings.example", ex.Message);     // the reason is in the exception, not only the event
+    }
+
+    [Fact]
+    public void Gate_Fetches_Over_Http_And_Reports_The_404_Status()
+    {
+        using var http = new HttpClient(new StatusHandler(HttpStatusCode.NotFound));
+        var build = new FakeBuild(_options, new FindingsAdrRulesClient(http));
+
+        var ex = Assert.Throws<InvalidOperationException>(() => ConformanceGate.Run(build));
+
+        Assert.Contains("HTTP 404", ex.Message);
+        Assert.Contains("https://findings.example/projects/self/adr-ruleset", ex.Message);
+    }
+
+    [Fact]
+    public void Gate_Reports_But_Passes_A_404_When_Advisory()
+    {
+        using var http = new HttpClient(new StatusHandler(HttpStatusCode.NotFound));
+        var build = new FakeBuild(_options with { Enforcing = false }, new FindingsAdrRulesClient(http));
+
+        var result = ConformanceGate.Run(build);
+
+        Assert.True(result.Passed);
+        Assert.Equal(1, result.Unknowns);
+    }
+
+    [Fact]
+    public void Gate_Still_Takes_The_Obsolete_String_Token()
+    {
+        // A build written against 0.5.0 overrides the string member; the integrated path must still run.
+        var store = new LegacyStore(rules: new[] { DeterministicRule() });
+        Write("src/App.csproj", "<Project><PackageReference Version=\"1.0.0\" /></Project>");
+
+        var result = ConformanceGate.Run(new LegacyTokenBuild(_options, store));
+
+        Assert.True(result.Passed);
+        Assert.Equal("prj_legacy", store.SeenToken);
+    }
+
+    // ---- #31: semantic verdicts carry the model id ----
+
+    [Fact]
+    public void Semantic_Results_Carry_The_Evaluators_Model_Id()
+    {
+        Write("src/Ui.cs", "class Ui {}");
+
+        var result = ConformanceRunner.CheckFetched(new[] { SemanticRule() }, _options, new FakeSemantic(ConformanceVerdict.Pass, modelId: "anthropic/claude-haiku-4-5"));
+
+        Assert.Equal("anthropic/claude-haiku-4-5", Assert.Single(result.Results).ModelId);
+    }
+
+    [Fact]
+    public void A_Model_Id_On_The_Result_Wins_Over_The_Evaluators()
+    {
+        Write("src/Ui.cs", "class Ui {}");
+
+        var result = ConformanceRunner.CheckFetched(new[] { SemanticRule() }, _options,
+            new FakeSemantic(ConformanceVerdict.Pass, modelId: "evaluator/default", resultModelId: "openai/gpt-x"));
+
+        Assert.Equal("openai/gpt-x", Assert.Single(result.Results).ModelId);
+    }
+
+    [Fact]
+    public void Emitted_Semantic_Event_Carries_Provenance_ModelId_And_Deterministic_Does_Not()
+    {
+        Write("src/Ui.cs", "class Ui {}");
+        Write("src/App.csproj", "<Project><PackageReference Version=\"1.0.0\" /></Project>");
+        var evaluator = new LlmSemanticEvaluator(new StaticModel("""{"verdict":"pass"}"""));
+
+        var events = EmittedConformance(() =>
+            ConformanceRunner.CheckFetched(new[] { SemanticRule(), DeterministicRule() }, _options, evaluator));
+
+        var semantic = Assert.Single(events, e => e.RuleId == "0001-s1");
+        Assert.Equal(ConformanceMethod.Semantic, semantic.Method);
+        Assert.Equal("fake/model-1", semantic.Provenance!.ModelId);
+        var deterministic = Assert.Single(events, e => e.RuleId == "0002-r1");
+        Assert.Null(deterministic.Provenance!.ModelId);
+    }
+
+    [Fact]
+    public void Meta_Verdicts_Are_Emitted_Without_A_Model_Id()
+    {
+        var events = EmittedConformance(() => ConformanceRunner.CheckFetched(new[] { SemanticRule() }, _options, semantic: null));
+
+        var meta = Assert.Single(events);                  // semantic rule with no evaluator → unknown meta verdict
+        Assert.Equal(ConformanceVerdict.Unknown, meta.Verdict);
+        Assert.Null(meta.Provenance!.ModelId);
+    }
+
+    [Fact]
+    public void Provenance_Names_A_Model_Only_For_Model_Produced_Verdicts()
+    {
+        ConformanceResult R(string method) => new() { AdrRef = "0001", RuleId = "r", Verdict = ConformanceVerdict.Pass, Method = method, ModelId = "m/x" };
+
+        Assert.Equal("m/x", ConformanceRunner.ProvenanceFor(R(ConformanceMethod.Semantic), null, _options).ModelId);
+        Assert.Equal("m/x", ConformanceRunner.ProvenanceFor(R(ConformanceMethod.Verify), null, _options).ModelId);
+        Assert.Null(ConformanceRunner.ProvenanceFor(R(ConformanceMethod.Deterministic), null, _options).ModelId);
+    }
+
+    // ---- fakes for the gate ----
+
+    private sealed class StaticModel : IChatCompletion
+    {
+        private readonly string _reply;
+        public StaticModel(string reply) => _reply = reply;
+        public string ModelId => "fake/model-1";
+        public string Complete(string system, string user) => _reply;
+    }
+
+    /// <summary>A store written against the string members only (pre-0.6), so the interface's Secret bridges are exercised.</summary>
+    private sealed class LegacyStore : IAdrRulesStore
+    {
+        private readonly IReadOnlyList<AdrRuleWithRef>? _rules;
+        public LegacyStore(IReadOnlyList<AdrRuleWithRef>? rules) => _rules = rules;
+        public string? SeenToken { get; private set; }
+        public AdrRulesPushResult PushGeneration(string endpoint, string ingestToken, string extractionModelId, IReadOnlyList<AdrRuleWithRef> rules) => new();
+        public IReadOnlyList<AdrRuleWithRef> FetchActive(string endpoint, string ingestToken)
+        {
+            SeenToken = ingestToken;
+            return _rules ?? Array.Empty<AdrRuleWithRef>();
+        }
+    }
+
+    private sealed class StatusHandler : HttpMessageHandler
+    {
+        private readonly HttpStatusCode _status;
+        public StatusHandler(HttpStatusCode status) => _status = status;
+        protected override HttpResponseMessage Send(HttpRequestMessage request, CancellationToken cancellationToken)
+            => new(_status) { Content = new StringContent("{}") };
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.FromResult(Send(request, cancellationToken));
+    }
+
+    private sealed class FakeBuild : IHazConformance
+    {
+        public FakeBuild(ConformanceOptions options, IAdrRulesStore store) { ConformanceOptions = options; AdrRulesStore = store; }
+        public ConformanceOptions ConformanceOptions { get; }
+        public IRuleExtractor RuleExtractor => new FakeExtractor();
+        public IAdrRulesStore? AdrRulesStore { get; }
+        public string? FindingsEndpoint => "https://findings.example";
+        public Secret? FindingsIngestSecret => TestSecrets.Key("prj_test");
+    }
+
+    private sealed class LegacyTokenBuild : IHazConformance
+    {
+        public LegacyTokenBuild(ConformanceOptions options, IAdrRulesStore store) { ConformanceOptions = options; AdrRulesStore = store; }
+        public ConformanceOptions ConformanceOptions { get; }
+        public IRuleExtractor RuleExtractor => new FakeExtractor();
+        public IAdrRulesStore? AdrRulesStore { get; }
+        public string? FindingsEndpoint => "https://findings.example";
+        public string? FindingsIngestToken => "prj_legacy";
     }
 }

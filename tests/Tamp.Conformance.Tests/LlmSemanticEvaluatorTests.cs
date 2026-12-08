@@ -98,4 +98,16 @@ public sealed class LlmSemanticEvaluatorTests : IDisposable
         Assert.Equal(ConformanceVerdict.Fail, r.Verdict);
         Assert.Equal(ConformanceMethod.Semantic, r.Method);
     }
+
+    [Fact]
+    public void Every_Result_Carries_The_Models_Id()
+    {
+        var evaluator = new LlmSemanticEvaluator(new FakeModel("""{"verdict":"pass"}"""));
+        Assert.Equal("fake/model", evaluator.ModelId);
+        Assert.Equal("fake/model", ((ISemanticEvaluator)evaluator).ModelId);
+
+        Assert.Equal("fake/model", Eval(new FakeModel("""{"verdict":"pass"}""")).ModelId);
+        Assert.Equal("fake/model", Eval(new FakeModel("""{"verdict":"fail","codeEvidence":null,"adrQuote":null}""")).ModelId);   // verify-method unknown too
+        Assert.Equal("fake/model", new LlmSemanticEvaluator(new FakeModel("{}")).Evaluate(Set, Set.Rules[0], Array.Empty<AbsolutePath>()).ModelId);
+    }
 }

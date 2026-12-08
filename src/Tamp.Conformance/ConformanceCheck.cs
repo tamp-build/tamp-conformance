@@ -28,6 +28,12 @@ public sealed record ConformanceResult
     public string? ZtFunction { get; init; }
     public int? ZtStage { get; init; }
     public string? MandateId { get; init; }
+
+    /// <summary>
+    /// For a <c>semantic</c>/<c>verify</c> verdict, the model that produced it (<see cref="IChatCompletion.ModelId"/>,
+    /// e.g. <c>anthropic/claude-opus-4-8</c>); emitted as <c>Provenance.ModelId</c>. Null for deterministic and meta verdicts.
+    /// </summary>
+    public string? ModelId { get; init; }
 }
 
 /// <summary>

@@ -137,4 +137,75 @@ public sealed class FindingsAdrRulesClientTests
         Assert.Equal(original.Rule.ZtStage, back.Rule.ZtStage);
         Assert.Equal(RuleKind.Deterministic, back.Rule.Kind);
     }
+
+    [Fact]
+    public void FetchRuleset_Not_Found_Reports_The_Status_And_Url()
+    {
+        var handler = new CapturingHandler("""{"error":"no ruleset"}""", HttpStatusCode.NotFound);
+        using var http = new HttpClient(handler);
+
+        var fetch = new FindingsAdrRulesClient(http).FetchRuleset("https://findings.example/", TestSecrets.Key("prj_x"));
+
+        Assert.Empty(fetch.Rules);
+        Assert.Equal(404, fetch.StatusCode);                                                  // the caller is told it happened
+        Assert.Equal("https://findings.example/projects/self/adr-ruleset", fetch.Source);
+        Assert.DoesNotContain("prj_x", fetch.ToString());                                     // the source never carries the token
+    }
+
+    [Fact]
+    public void FetchRuleset_Sends_The_Secret_As_Bearer_And_Reports_200()
+    {
+        var handler = new CapturingHandler("""{"rules":[]}""");
+        using var http = new HttpClient(handler);
+
+        var fetch = new FindingsAdrRulesClient(http).FetchRuleset("https://f", TestSecrets.Key("prj_secret"));
+
+        Assert.Equal("Bearer prj_secret", handler.Authorization);
+        Assert.Equal(200, fetch.StatusCode);
+    }
+
+    [Fact]
+    public void Push_Takes_The_Token_As_A_Secret()
+    {
+        var handler = new CapturingHandler("""{"upserted":1,"retired":0,"active":1}""");
+        using var http = new HttpClient(handler);
+        IAdrRulesStore store = new FindingsAdrRulesClient(http);
+
+        var result = store.PushGeneration("https://f", TestSecrets.Key("prj_secret"), "m", new[] { DetRule() });
+
+        Assert.Equal("Bearer prj_secret", handler.Authorization);
+        Assert.Equal(1, result.Upserted);
+    }
+
+    /// <summary>A store that implements only the original string members.</summary>
+    private sealed class StringOnlyStore : IAdrRulesStore
+    {
+        public string? Token;
+        public AdrRulesPushResult PushGeneration(string endpoint, string ingestToken, string extractionModelId, IReadOnlyList<AdrRuleWithRef> rules)
+        {
+            Token = ingestToken;
+            return new AdrRulesPushResult { Upserted = rules.Count };
+        }
+        public IReadOnlyList<AdrRuleWithRef> FetchActive(string endpoint, string ingestToken)
+        {
+            Token = ingestToken;
+            return new[] { DetRule() };
+        }
+    }
+
+    [Fact]
+    public void Secret_Members_Bridge_To_A_Store_That_Implements_Only_The_String_Ones()
+    {
+        var legacy = new StringOnlyStore();
+        IAdrRulesStore store = legacy;
+
+        var fetch = store.FetchRuleset("https://f", TestSecrets.Key("prj_bridge"));
+        Assert.Single(fetch.Rules);
+        Assert.Equal("https://f", fetch.Source);
+        Assert.Null(fetch.StatusCode);                     // no HTTP status to report
+        Assert.Equal("prj_bridge", legacy.Token);
+
+        Assert.Equal(1, store.PushGeneration("https://f", TestSecrets.Key("prj_push"), "m", new[] { DetRule() }).Upserted);
+        Assert.Equal("prj_push", legacy.Token);
+    }
 }

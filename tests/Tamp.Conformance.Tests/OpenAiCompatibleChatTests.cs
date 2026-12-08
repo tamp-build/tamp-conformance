@@ -39,7 +39,7 @@ public sealed class OpenAiCompatibleChatTests
     {
         var handler = new CapturingHandler(OkResponse);
         using var http = new HttpClient(handler);
-        var chat = new OpenAiCompatibleChat("sk-x", new ModelConfig { ModelId = "gpt-x", Endpoint = "https://api.example.com/v1/" }, http);
+        var chat = new OpenAiCompatibleChat(TestSecrets.Key("sk-x"), new ModelConfig { ModelId = "gpt-x", Endpoint = "https://api.example.com/v1/" }, http);
 
         var text = chat.Complete("sys", "usr");
 
@@ -56,7 +56,7 @@ public sealed class OpenAiCompatibleChatTests
     {
         var handler = new CapturingHandler(OkResponse);
         using var http = new HttpClient(handler);
-        var chat = new OpenAiCompatibleChat("azkey", new ModelConfig { ModelId = "gpt-4o", Endpoint = "https://x.openai.azure.com/openai/v1" }, http,
+        var chat = new OpenAiCompatibleChat(TestSecrets.Key("azkey"), new ModelConfig { ModelId = "gpt-4o", Endpoint = "https://x.openai.azure.com/openai/v1" }, http,
             authHeader: "api-key", authPrefix: "", providerLabel: "azure");
 
         chat.Complete("s", "u");
@@ -71,7 +71,7 @@ public sealed class OpenAiCompatibleChatTests
     {
         var handler = new CapturingHandler("""{"choices":[{"message":{"role":"assistant","reasoning_content":"thinking...","content":"final"}}]}""");
         using var http = new HttpClient(handler);
-        var chat = OpenAiCompatibleChat.ForPoolside("pk", new ModelConfig { ModelId = "laguna-s-2.1" }, http);
+        var chat = OpenAiCompatibleChat.ForPoolside(TestSecrets.Key("pk"), new ModelConfig { ModelId = "laguna-s-2.1" }, http);
 
         Assert.Equal("final", chat.Complete("s", "u"));
         Assert.Equal("https://inference.poolside.ai/v1/chat/completions", handler.Url);   // default hosted endpoint
@@ -83,7 +83,7 @@ public sealed class OpenAiCompatibleChatTests
     {
         var handler = new CapturingHandler("""{"choices":[{"message":{"content":"{\"rules\":[{\"id\":"},"finish_reason":"length"}]}""");
         using var http = new HttpClient(handler);
-        var chat = new OpenAiCompatibleChat("k", new ModelConfig { ModelId = "qwen3:14b", MaxTokens = 8192 }, http, providerLabel: "ollama");
+        var chat = new OpenAiCompatibleChat(TestSecrets.Key("k"), new ModelConfig { ModelId = "qwen3:14b", MaxTokens = 8192 }, http, providerLabel: "ollama");
 
         var ex = Assert.Throws<FormatException>(() => chat.Complete("s", "u"));
         Assert.Contains("truncated", ex.Message, StringComparison.OrdinalIgnoreCase);
@@ -94,7 +94,7 @@ public sealed class OpenAiCompatibleChatTests
     {
         var handler = new CapturingHandler("""{"error":{"message":"model not found"}}""", HttpStatusCode.NotFound);
         using var http = new HttpClient(handler);
-        var chat = new OpenAiCompatibleChat("k", new ModelConfig { ModelId = "nope" }, http);
+        var chat = new OpenAiCompatibleChat(TestSecrets.Key("k"), new ModelConfig { ModelId = "nope" }, http);
 
         var ex = Assert.Throws<HttpRequestException>(() => chat.Complete("s", "u"));
         Assert.Contains("model not found", ex.Message);
@@ -105,11 +105,28 @@ public sealed class OpenAiCompatibleChatTests
     {
         var handler = new CapturingHandler("""{"choices":[{"message":{"content":"{\"rules\":[{\"id\":\"0018-r1\",\"claim\":\"c\",\"kind\":\"deterministic\",\"forbiddenPattern\":\"x\"}]}"}}]}""");
         using var http = new HttpClient(handler);
-        var chat = new OpenAiCompatibleChat("k", new ModelConfig { ModelId = "m" }, http);
+        var chat = new OpenAiCompatibleChat(TestSecrets.Key("k"), new ModelConfig { ModelId = "m" }, http);
 
         var rules = new LlmRuleExtractor(chat).Extract("0018", "adr text");
 
         Assert.Single(rules);
         Assert.Equal("0018-r1", rules[0].Id);
+    }
+
+    [Fact]
+    public void Obsolete_String_Key_Overloads_Still_Send_The_Key()
+    {
+        var handler = new CapturingHandler(OkResponse);
+        using var http = new HttpClient(handler);
+#pragma warning disable CS0618 // the soft-landing overloads under test
+        var chat = new OpenAiCompatibleChat("sk-legacy", new ModelConfig { ModelId = "gpt-x" }, http);
+        chat.Complete("s", "u");
+        Assert.Equal("Bearer sk-legacy", handler.Authorization);
+
+        var poolside = OpenAiCompatibleChat.ForPoolside("pk-legacy", new ModelConfig { ModelId = "laguna-s-2.1" }, http);
+#pragma warning restore CS0618
+        poolside.Complete("s", "u");
+        Assert.Equal("Bearer pk-legacy", handler.Authorization);
+        Assert.Equal("poolside/laguna-s-2.1", poolside.ModelId);
     }
 }
