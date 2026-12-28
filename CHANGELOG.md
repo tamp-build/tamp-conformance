@@ -16,6 +16,10 @@ The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/
 
   **After upgrading**, builds that use the fetcher and `QualityGateBody` need no code change. Code that compares a fetched verdict's `Source` with `"sonarqube"` must expect the longer form. Verdicts already stored in findings stay blank.
 
+### Changed
+
+- **Built against Tamp 1.21.2 (was 1.21.0).** `Tamp.Conformance` now requires `Tamp.Core` 1.21.2 or later. No change to the API from this.
+
 ## [0.6.0] - 2026-12-08 - the gate fails closed when it can't see its rules; keys and tokens are Secret
 
 ### Fixed
