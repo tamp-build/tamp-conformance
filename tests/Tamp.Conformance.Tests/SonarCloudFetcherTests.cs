@@ -61,6 +61,54 @@ public class SonarCloudFetcherTests
         Assert.Equal("fail", snap.ToGateVerdict("A1").Status);
     }
 
+    [Theory]
+    [InlineData("https://sonarcloud.io", "sonarcloud:tamp-build_tamp")]
+    [InlineData("https://SonarCloud.io/", "sonarcloud:tamp-build_tamp")]
+    [InlineData("https://sonar.example.com", "sonarqube:sonar.example.com:tamp-build_tamp")]
+    [InlineData("https://sonar.example.com/sonarqube/", "sonarqube:sonar.example.com:tamp-build_tamp")]
+    [InlineData("http://sonar.example.com:9000", "sonarqube:sonar.example.com:9000:tamp-build_tamp")]
+    [InlineData("https://someuser@sonar.example.com", "sonarqube:sonar.example.com:tamp-build_tamp")] // no credentials
+    [InlineData("https://sonarcloud.io.example.com", "sonarqube:sonarcloud.io.example.com:tamp-build_tamp")]
+    public async Task Gate_verdict_and_body_name_the_server_and_project(string baseUrl, string expected)
+    {
+        using var http = new HttpClient(new StubHandler());
+
+        var snap = await new SonarCloudFetcher(http, "t", baseUrl).FetchAsync("tamp-build_tamp");
+        var verdict = snap.ToGateVerdict("A1");
+
+        Assert.Equal(expected, verdict.Source);
+        using var body = JsonDocument.Parse(QualityEmit.QualityGateBody(new QualityEnvelope("c", "p", "1.0.0"), verdict));
+        Assert.Equal(expected, body.RootElement.GetProperty("source").GetString());
+    }
+
+    [Fact]
+    public async Task Default_server_is_sonarcloud_in_the_source()
+    {
+        using var http = new HttpClient(new StubHandler());
+
+        var snap = await new SonarCloudFetcher(http, "t").FetchAsync("k");
+
+        Assert.Equal("sonarcloud:k", snap.ToGateVerdict().Source);
+    }
+
+    [Fact]
+    public async Task Relative_base_url_takes_the_server_from_the_clients_base_address()
+    {
+        using var http = new HttpClient(new StubHandler()) { BaseAddress = new Uri("https://sonar.example.com/") };
+
+        var snap = await new SonarCloudFetcher(http, "t", baseUrl: "").FetchAsync("k");
+
+        Assert.Equal("sonarqube:sonar.example.com:k", snap.ToGateVerdict().Source);
+    }
+
+    [Fact]
+    public void Snapshot_built_by_hand_keeps_the_generic_source()
+    {
+        var snap = new SonarCloudSnapshot("{}", "{}", "{}");
+
+        Assert.Equal("sonarqube", snap.ToGateVerdict().Source);
+    }
+
     [Fact]
     public async Task Merged_issues_json_is_wellformed_issues_array()
     {

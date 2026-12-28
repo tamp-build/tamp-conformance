@@ -57,6 +57,39 @@ public class QualityEmitTests
         Assert.Equal(11, root.GetProperty("measures").GetProperty("vulnerabilities").GetInt32());
     }
 
+    private static JsonElement GateBody(string? source) => Parse(QualityEmit.QualityGateBody(Env,
+        new QualityGateVerdict(source!, "pass", "AXfoo", Array.Empty<GateCondition>(), new Dictionary<string, double>())));
+
+    [Fact]
+    public void QualityGate_body_carries_the_verdicts_source()
+    {
+        var root = GateBody("sonarcloud:tamp-build_tamp");
+
+        Assert.Equal("sonarcloud:tamp-build_tamp", root.GetProperty("source").GetString());
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("  ")]
+    public void QualityGate_body_without_a_source_omits_it_and_still_serializes(string? source)
+    {
+        var root = GateBody(source);
+
+        Assert.False(root.TryGetProperty("source", out _));
+        Assert.Equal("pass", root.GetProperty("status").GetString());
+        Assert.Equal("AXfoo", root.GetProperty("analysisId").GetString());
+    }
+
+    [Fact]
+    public void QualityGate_body_cuts_a_source_longer_than_findings_can_store()
+    {
+        // Sonar allows 400-character project keys; findings' column holds 256 and does not truncate.
+        var source = "sonarcloud:" + new string('k', 400);
+
+        Assert.Equal(source[..256], GateBody(source).GetProperty("source").GetString());
+    }
+
     [Fact]
     public void AnalysisCoverage_body_has_languages_and_overall_gap_list()
     {

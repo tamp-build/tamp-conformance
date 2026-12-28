@@ -8,11 +8,18 @@ namespace Tamp.Conformance.Quality;
 /// <summary>The three raw SonarQube/SonarCloud API responses for a project, ready to feed the parsers.</summary>
 public sealed record SonarCloudSnapshot(string MeasuresJson, string IssuesJson, string HotspotsJson)
 {
+    /// <summary>
+    /// The server and project the responses came from: <c>sonarcloud:&lt;projectKey&gt;</c> for sonarcloud.io,
+    /// <c>sonarqube:&lt;host[:port]&gt;:&lt;projectKey&gt;</c> for any other server. Set by
+    /// <see cref="SonarCloudFetcher"/>; null on a snapshot built by hand.
+    /// </summary>
+    public string? Source { get; init; }
+
     /// <summary>Build a <see cref="SonarQubeApiSource"/> (findings) from this snapshot.</summary>
     public SonarQubeApiSource ToSource(string? analysisId = null) => new(IssuesJson, HotspotsJson, analysisId);
 
-    /// <summary>Parse the quality-gate verdict from this snapshot.</summary>
-    public QualityGateVerdict ToGateVerdict(string? analysisId = null) => SonarQualityGate.Parse(MeasuresJson, analysisId);
+    /// <summary>Parse the quality-gate verdict from this snapshot, attributed to <see cref="Source"/>.</summary>
+    public QualityGateVerdict ToGateVerdict(string? analysisId = null) => SonarQualityGate.Parse(MeasuresJson, analysisId, Source);
 }
 
 /// <summary>
@@ -55,7 +62,19 @@ public sealed class SonarCloudFetcher
         var hotspots = await GetStringAsync(
             $"{_base}/api/hotspots/search?projectKey={key}&ps={PageSize}{b}", ct);
 
-        return new SonarCloudSnapshot(measures, issues, hotspots);
+        return new SonarCloudSnapshot(measures, issues, hotspots) { Source = SourceFor(projectKey) };
+    }
+
+    // Host and port only: a base URL can carry credentials, and this string is stored and displayed.
+    private string? SourceFor(string projectKey)
+    {
+        var server = Uri.TryCreate(_base, UriKind.Absolute, out var uri) && uri.Scheme.StartsWith("http", StringComparison.Ordinal)
+            ? uri
+            : _http.BaseAddress;
+        if (server is null) return null;
+        return server.Host == "sonarcloud.io"
+            ? $"sonarcloud:{projectKey}"
+            : $"sonarqube:{server.Authority}:{projectKey}";
     }
 
     // issues/search is paged; fetch every page and merge the `issues` arrays into one `{ "issues": [...] }`

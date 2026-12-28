@@ -6,6 +6,16 @@ The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-28 - quality-gate evidence names the Sonar server
+
+### Fixed
+
+- **A posted quality gate says which Sonar server attested it** ([#60](https://github.com/tamp-build/tamp-conformance/issues/60)). `QualityEmit.QualityGateBody` left the verdict's source out of the `POST /ingest/quality-gate` body, so every verdict posted with `Tamp.Conformance.Quality` was stored in tamp-findings with a blank source. The body now carries `source` from `QualityGateVerdict.Source`, cut to the 256 characters findings can store. A verdict with no source still serializes, without the property. Only the displayed evidence was affected, not scores or gate results.
+
+- **The source names the server and project, not just `sonarqube`.** A verdict from `SonarCloudFetcher` (`snapshot.ToGateVerdict()`) now has the source `sonarcloud:<projectKey>` for sonarcloud.io and `sonarqube:<host[:port]>:<projectKey>` for any other server. The new `SonarCloudSnapshot.Source` carries it. `SonarQualityGate.Parse(json, analysisId)` does not know the server and still says `sonarqube`; the new overload `Parse(json, analysisId, source)` takes one.
+
+  **After upgrading**, builds that use the fetcher and `QualityGateBody` need no code change. Code that compares a fetched verdict's `Source` with `"sonarqube"` must expect the longer form. Verdicts already stored in findings stay blank.
+
 ## [0.6.0] - 2026-12-08 - the gate fails closed when it can't see its rules; keys and tokens are Secret
 
 ### Fixed

@@ -20,10 +20,15 @@ public sealed record QualityEnvelope(
 /// <summary>
 /// Serializes the four quality/SAST payloads to findings' pinned wire shapes (msg f30a7ea1 / 03314e49):
 /// typed findings, quality-gate verdict, and analysis-coverage. (The scan-ran receipt keeps the existing
-/// ScanRunReceipt path.) <c>source</c> is emitted as an opaque JSON *string*, findings stores it verbatim.
+/// ScanRunReceipt path.) A finding's <c>source</c> is emitted as an opaque JSON *string*, findings stores it
+/// verbatim. A quality gate's <c>source</c> is a plain string naming the server that rendered the verdict.
 /// </summary>
 public static class QualityEmit
 {
+    // findings stores a quality gate's source in a 256-character column and does not truncate it. A longer
+    // value (Sonar allows 400-character project keys) would cost the whole verdict, so it is cut here.
+    private const int MaxGateSourceLength = 256;
+
     private static readonly JsonSerializerOptions Json = new()
     {
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
@@ -48,10 +53,16 @@ public static class QualityEmit
         return JsonSerializer.Serialize(body, Json);
     }
 
-    /// <summary>Shape 3 — <c>POST /ingest/quality-gate</c>, attested verdict → the qualityGate gate.</summary>
+    /// <summary>
+    /// Shape 3 — <c>POST /ingest/quality-gate</c>, attested verdict → the qualityGate gate. <c>source</c> is
+    /// <see cref="QualityGateVerdict.Source"/>, cut to the 256 characters findings can store, and is left out
+    /// when the verdict has none.
+    /// </summary>
     public static string QualityGateBody(QualityEnvelope env, QualityGateVerdict verdict)
     {
         var body = Envelope(env);
+        if (!string.IsNullOrWhiteSpace(verdict.Source))     // who attested it
+            body["source"] = verdict.Source.Length > MaxGateSourceLength ? verdict.Source[..MaxGateSourceLength] : verdict.Source;
         body["status"] = verdict.Status;                    // mapped pass|fail|warn
         body["conditions"] = verdict.Conditions.Select(c => new Dictionary<string, object?>
         {
