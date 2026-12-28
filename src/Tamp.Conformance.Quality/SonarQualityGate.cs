@@ -14,6 +14,15 @@ public sealed record GateCondition(string Metric, string Op, string Threshold, s
 /// decision; the producer only reports it (findings decides whether it blocks). Maps to Shape 3
 /// (POST /ingest/quality-gate → the qualityGate gate).
 /// </summary>
+/// <param name="Source">
+/// The server that rendered the verdict, shown with the evidence: <c>sonarcloud:&lt;projectKey&gt;</c> or
+/// <c>sonarqube:&lt;host[:port]&gt;:&lt;projectKey&gt;</c> when <see cref="SonarCloudFetcher"/> fetched it, plain
+/// <c>sonarqube</c> when the server is not known.
+/// </param>
+/// <param name="Status">Mapped pass/fail/warn, or unknown.</param>
+/// <param name="AnalysisId">The analysis the verdict belongs to, when known.</param>
+/// <param name="Conditions">The conditions as the source evaluated them.</param>
+/// <param name="Measures">Numeric measures reported with the verdict.</param>
 public sealed record QualityGateVerdict(
     string Source,
     string Status,
@@ -27,9 +36,19 @@ public static class SonarQualityGate
     private static readonly string[] MeasureMetrics =
         { "bugs", "vulnerabilities", "code_smells", "security_hotspots", "ncloc", "sqale_index" };
 
+    private const string UnknownServer = "sonarqube";
+
+    /// <summary>Parse a response whose server is not known: the verdict's source is <c>sonarqube</c>.</summary>
     /// <param name="measuresJson">The <c>measures/component</c> response (must include alert_status + quality_gate_details).</param>
     /// <param name="analysisId">The analysis this was pinned to.</param>
-    public static QualityGateVerdict Parse(string measuresJson, string? analysisId = null)
+    public static QualityGateVerdict Parse(string measuresJson, string? analysisId = null) =>
+        Parse(measuresJson, analysisId, source: null);
+
+    /// <summary>Parse a response and record which server it came from.</summary>
+    /// <param name="measuresJson">The <c>measures/component</c> response (must include alert_status + quality_gate_details).</param>
+    /// <param name="analysisId">The analysis this was pinned to.</param>
+    /// <param name="source">The verdict's <see cref="QualityGateVerdict.Source"/>; <c>sonarqube</c> when null or blank.</param>
+    public static QualityGateVerdict Parse(string measuresJson, string? analysisId, string? source)
     {
         using var doc = JsonDocument.Parse(measuresJson);
         var measures = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -52,7 +71,8 @@ public static class SonarQualityGate
             if (measures.TryGetValue(metric, out var v) && double.TryParse(v, System.Globalization.CultureInfo.InvariantCulture, out var d))
                 numeric[metric] = d;
 
-        return new QualityGateVerdict("sonarqube", status, analysisId, conditions, numeric);
+        return new QualityGateVerdict(
+            string.IsNullOrWhiteSpace(source) ? UnknownServer : source, status, analysisId, conditions, numeric);
     }
 
     private static string MapStatus(string? alertStatus) => (alertStatus ?? "").ToUpperInvariant() switch

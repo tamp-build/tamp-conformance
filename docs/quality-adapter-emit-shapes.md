@@ -106,7 +106,7 @@ Proposed endpoint: **`POST /ingest/quality-gate`** (findings to confirm path —
 {
   "client": "Tamp", "project": "tamp-core", "component": "tamp-core", "componentKind": "solution",
   "version": "1.17.3", "commitSha": "6e9ed40…", "branch": "main",
-  "source": "sonarqube",
+  "source": "sonarcloud:tamp-build_tamp",  // the server that rendered the verdict, see below
   "status": "fail",                        // pass | fail | warn  (from alert_status OK/ERROR/WARN)
   "attestedAt": "2026-09-30T13:02:11Z",
   "analysisId": "AY9…",                    // pins the exact analysis; concurrent builds can't race
@@ -120,6 +120,16 @@ Proposed endpoint: **`POST /ingest/quality-gate`** (findings to confirm path —
   "measures": { "bugs": 2, "vulnerabilities": 11, "codeSmells": 45, "securityHotspots": 0, "ncloc": 12306, "sqaleIndex": 240 }
 }
 ```
+
+`source` is a plain string that findings stores and shows as the server that attested the verdict:
+
+| Verdict from | `source` |
+|---|---|
+| `SonarCloudFetcher` against sonarcloud.io | `sonarcloud:<projectKey>` |
+| `SonarCloudFetcher` against any other server | `sonarqube:<host[:port]>:<projectKey>`, e.g. `sonarqube:sonar.example.com:9000:my-project`. The port appears only when it is not the scheme's default; a path or credentials in the URL never appear. |
+| `SonarQualityGate.Parse` without a source, or a snapshot built by hand | `sonarqube` |
+
+It is cut to 256 characters, the most findings can store, and is left out when the verdict has no source.
 
 Note: whether `status: "fail"` **blocks** is findings' policy on the `qualityGate` gate — the producer only reports what the gate evaluated to.
 
