@@ -75,7 +75,7 @@ The `string` constructors and token overloads (and `AwsSigV4.Credentials.SecretA
 |---|---|
 | `Tamp.Conformance.Anthropic` | Anthropic Messages API (the recommended default) |
 | `Tamp.Conformance.OpenAiCompatible` | OpenAI, Azure OpenAI, Poolside, and any self-hosted / air-gapped OpenAI-compatible server — **vLLM, Ollama** — via a base-URL override |
-| `Tamp.Conformance.Bedrock` | AWS Bedrock (Claude models), hand-rolled SigV4, GovCloud/FIPS/VPC endpoints |
+| `Tamp.Conformance.Bedrock` | AWS Bedrock (Claude models), hand-rolled SigV4, GovCloud/FIPS/VPC endpoints. `ModelId` takes a model id, an inference-profile id or an ARN. Ids containing `:` need 0.6.2 or later |
 
 Ollama needs no extra code — point `ModelConfig.Endpoint` at `http://localhost:11434/v1` and the
 OpenAI-compatible adapter talks to it; `modelId` is frozen into provenance as `ollama/<model>`.

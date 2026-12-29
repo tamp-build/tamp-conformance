@@ -9,7 +9,7 @@ namespace Tamp.Conformance.Bedrock;
 /// AWS Signature Version 4 request signing — the minimum needed to call an AWS JSON endpoint over
 /// <see cref="HttpClient"/> without the AWS SDK, so the Bedrock adapter stays a thin, dependency-free shim
 /// like its Anthropic / OpenAI-compatible siblings. Implements the documented algorithm (canonical request →
-/// string-to-sign → HMAC signing-key chain → <c>Authorization</c> header) for a POST with a JSON body.
+/// string-to-sign → HMAC signing-key chain → <c>Authorization</c> header) for a request with an in-memory body.
 /// The secret key and session token are <see cref="Secret"/>s (core ADR 0005): the key is revealed only to derive the
 /// per-request signing key, the token only into the <c>x-amz-security-token</c> header. Neither is logged or emitted.
 /// </summary>
@@ -71,6 +71,12 @@ public static class AwsSigV4
     /// (<c>x-amz-date</c>, <c>x-amz-content-sha256</c>, <c>x-amz-security-token</c> when a session token is
     /// present) and the <c>Authorization</c> header. <paramref name="service"/> is e.g. <c>bedrock</c>.
     /// <paramref name="nowUtc"/> is injectable for deterministic tests.
+    /// <para>
+    /// The request URI must be the one that is sent, percent-encoded once. AWS signs the path encoded a second time
+    /// (<c>%3A</c> as <c>%253A</c>) for every service except Amazon S3; this method does that, so callers must not.
+    /// Query names and values must already be fully percent-encoded. The signature covers <c>host</c>,
+    /// <c>content-type</c> when the request has one, and every <c>x-amz-*</c> header present when this is called.
+    /// </para>
     /// </summary>
     public static void Sign(HttpRequestMessage request, byte[] payload, string service, Credentials creds, DateTimeOffset nowUtc)
     {
@@ -84,25 +90,25 @@ public static class AwsSigV4
         var dateStamp = nowUtc.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
         var payloadHash = Hex(Sha256(payload));
 
-        // Content-type must be on the message content (set by the caller); host + amz headers we own here.
-        request.Headers.TryAddWithoutValidation("x-amz-date", amzDate);
-        request.Headers.TryAddWithoutValidation("x-amz-content-sha256", payloadHash);
+        SetHeader(request, "x-amz-date", amzDate);
+        SetHeader(request, "x-amz-content-sha256", payloadHash);
         if (!string.IsNullOrEmpty(sessionToken))
-            request.Headers.TryAddWithoutValidation("x-amz-security-token", sessionToken);
+            SetHeader(request, "x-amz-security-token", sessionToken);
 
-        var host = uri.Host;
-        var contentType = request.Content?.Headers.ContentType?.ToString() ?? "application/json";
-
-        // Canonical headers MUST be sorted by lowercase name; we sign a fixed, sufficient set.
+        // Canonical headers MUST be sorted by lowercase name. AWS requires host, content-type if the request has one,
+        // and every x-amz-* header; anything else (Accept) may stay unsigned.
         var signed = new SortedDictionary<string, string>(StringComparer.Ordinal)
         {
-            ["content-type"] = contentType.Trim(),
-            ["host"] = host,
-            ["x-amz-content-sha256"] = payloadHash,
-            ["x-amz-date"] = amzDate,
+            ["host"] = request.Headers.Host ?? uri.Authority,   // what HttpClient sends: the port only when it is not the default
         };
-        if (!string.IsNullOrEmpty(sessionToken))
-            signed["x-amz-security-token"] = sessionToken;
+        if (request.Content?.Headers.ContentType is { } contentType)
+            signed["content-type"] = CanonicalHeaderValue(contentType.ToString());
+        foreach (var header in request.Headers)
+        {
+            var name = header.Key.ToLowerInvariant();
+            if (name.StartsWith("x-amz-", StringComparison.Ordinal))
+                signed[name] = string.Join(",", header.Value.Select(CanonicalHeaderValue));
+        }
 
         var signedHeaderNames = string.Join(";", signed.Keys);
         var canonicalHeaders = new StringBuilder();
@@ -110,8 +116,8 @@ public static class AwsSigV4
             canonicalHeaders.Append(kv.Key).Append(':').Append(kv.Value).Append('\n');
 
         var canonicalRequest = new StringBuilder()
-            .Append("POST").Append('\n')
-            .Append(uri.AbsolutePath).Append('\n')          // caller pre-encodes the path (segments URI-encoded)
+            .Append(request.Method.Method.ToUpperInvariant()).Append('\n')
+            .Append(CanonicalPath(uri, service)).Append('\n')
             .Append(CanonicalQuery(uri)).Append('\n')
             .Append(canonicalHeaders).Append('\n')
             .Append(signedHeaderNames).Append('\n')
@@ -133,7 +139,7 @@ public static class AwsSigV4
 
         var authorization =
             $"{Algorithm} Credential={creds.AccessKeyId}/{scope}, SignedHeaders={signedHeaderNames}, Signature={signature}";
-        request.Headers.TryAddWithoutValidation("Authorization", authorization);
+        SetHeader(request, "Authorization", authorization);
     }
 
     /// <summary>The SigV4 signing-key HMAC chain: kSecret → kDate → kRegion → kService → kSigning. Exposed for testing against AWS's documented vector.</summary>
@@ -145,20 +151,45 @@ public static class AwsSigV4
         return HmacSha256(kService, Encoding.UTF8.GetBytes("aws4_request"));
     }
 
+    private static void SetHeader(HttpRequestMessage request, string name, string value)
+    {
+        request.Headers.Remove(name);
+        request.Headers.TryAddWithoutValidation(name, value);
+    }
+
+    // SigV4 "Trimall": no outer whitespace, and inner runs collapsed to one space.
+    private static string CanonicalHeaderValue(string value)
+        => string.Join(' ', value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+
+    // AWS computes the signature over the path as it arrived, URI-encoded again, with empty segments dropped (Uri has
+    // already resolved "." and ".."). So a model id's ":" is %3A on the wire and %253A here. Amazon S3 alone signs the
+    // path exactly as sent.
+    private static string CanonicalPath(Uri uri, string service)
+    {
+        var path = uri.AbsolutePath;
+        if (service is "s3" or "s3express" or "s3-outposts" or "s3-object-lambda")
+            return path;
+
+        var segments = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length == 0)
+            return "/";
+        return "/" + string.Join('/', segments.Select(EncodePathSegment)) + (path.EndsWith('/') ? "/" : "");
+    }
+
     private static string CanonicalQuery(Uri uri)
     {
         var q = uri.Query.TrimStart('?');
         if (q.Length == 0) return string.Empty;
-        // sort by key; Bedrock InvokeModel has no query params, so this is defensive/general.
+        // sort by key, then by value; Bedrock InvokeModel has no query params, so this is defensive/general.
         var pairs = q.Split('&').Select(p =>
         {
             var i = p.IndexOf('=');
             return i < 0 ? (Key: p, Val: "") : (Key: p[..i], Val: p[(i + 1)..]);
-        }).OrderBy(p => p.Key, StringComparer.Ordinal);
+        }).OrderBy(p => p.Key, StringComparer.Ordinal).ThenBy(p => p.Val, StringComparer.Ordinal);
         return string.Join("&", pairs.Select(p => $"{p.Key}={p.Val}"));
     }
 
-    /// <summary>RFC 3986 URI-encode a single path segment (unreserved chars kept; everything else percent-encoded, uppercase hex). Used for the Bedrock model-id segment, whose <c>:</c> version suffix must become <c>%3A</c>.</summary>
+    /// <summary>RFC 3986 URI-encode a single path segment (unreserved chars kept; everything else percent-encoded, uppercase hex). Used for the Bedrock model-id segment, whose <c>:</c> version suffix must become <c>%3A</c> (and an ARN's <c>/</c> <c>%2F</c>). The result goes into the request URL; <see cref="Sign"/> applies the second encoding the signature needs.</summary>
     public static string EncodePathSegment(string segment)
     {
         var sb = new StringBuilder();
