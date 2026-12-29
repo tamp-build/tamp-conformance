@@ -52,8 +52,8 @@ public sealed class BedrockChat : IChatCompletion, IDisposable
         }, JsonOpts);
 
         var baseUrl = (_config.Endpoint ?? $"https://bedrock-runtime.{_creds.Region}.amazonaws.com").TrimEnd('/');
-        // Model id is a path segment; its version suffix ":0" must be percent-encoded, and the signed
-        // canonical URI must use the SAME encoding — so encode once and reuse.
+        // The model id (or ARN) is ONE path segment, so ":" and "/" are percent-encoded, as the AWS SDKs do. The URL
+        // carries it encoded once; Sign encodes it a second time for the signature, as AWS does when it verifies.
         var url = $"{baseUrl}/model/{AwsSigV4.EncodePathSegment(_config.ModelId)}/invoke";
 
         using var req = new HttpRequestMessage(HttpMethod.Post, url)
